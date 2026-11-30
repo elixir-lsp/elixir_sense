@@ -61,9 +61,15 @@ defmodule ElixirSense.Providers.Plugins.Util do
          binding_env,
          %State.Env{} = env,
          %Metadata{} = buffer_metadata,
-         cursor_position
+         cursor_position,
+         func_info \\ :compute
        ) do
-    func_info = Source.which_func(code, binding_env)
+    func_info =
+      if func_info == :compute do
+        Source.which_func(code, binding_env)
+      else
+        func_info
+      end
 
     with %{candidate: {mod, fun}, npar: npar} <- func_info,
          mod_fun <-
@@ -82,26 +88,46 @@ defmodule ElixirSense.Providers.Plugins.Util do
     end
   end
 
-  def func_call_chain(code, env, buffer_metadata, cursor_position) do
+  def which_func(cursor_context, env, buffer_metadata) do
+    Map.get_lazy(cursor_context, :which_func, fn ->
+      binding_env = Binding.from_env(env, buffer_metadata, cursor_context.cursor_position)
+      Source.which_func(cursor_context.text_before, binding_env)
+    end)
+  end
+
+  def func_call_chain(code, env, buffer_metadata, cursor_position, func_info \\ :compute) do
     # Build Binding.from_env once for all recursion steps — env, buffer_metadata,
     # and cursor_position do not change as we walk up the call chain.
     binding_env = Binding.from_env(env, buffer_metadata, cursor_position)
-    func_call_chain(code, binding_env, env, buffer_metadata, cursor_position, [])
+    func_call_chain(code, binding_env, env, buffer_metadata, cursor_position, [], func_info)
   end
 
   # TODO consider reimplementing using Code.Fragment.container_cursor_to_quoted
   # and Macro.path/2.
-  defp func_call_chain(code, binding_env, env, buffer_metadata, cursor_position, chain) do
-    case partial_func_call_with_binding(code, binding_env, env, buffer_metadata, cursor_position) do
+  defp func_call_chain(code, binding_env, env, buffer_metadata, cursor_position, chain, func_info) do
+    case partial_func_call_with_binding(
+           code,
+           binding_env,
+           env,
+           buffer_metadata,
+           cursor_position,
+           func_info
+         ) do
       :none ->
         Enum.reverse(chain)
 
       {_mod, _fun, _npar, %{pos: {{line, col}, _}}} = func_call ->
         code_before = Source.text_before(code, line, col)
 
-        func_call_chain(code_before, binding_env, env, buffer_metadata, cursor_position, [
-          func_call | chain
-        ])
+        func_call_chain(
+          code_before,
+          binding_env,
+          env,
+          buffer_metadata,
+          cursor_position,
+          [func_call | chain],
+          :compute
+        )
     end
   end
 end
