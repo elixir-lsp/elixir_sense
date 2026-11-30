@@ -247,7 +247,29 @@ defmodule ElixirSense.Core.Normalized.Code do
              metadata: map
   def fetch_docs(module_or_path)
 
-  def fetch_docs(module_or_path) when is_atom(module_or_path) or is_binary(module_or_path) do
+  def fetch_docs(module) when is_atom(module) do
+    with path when is_binary(path) <- beam_path(module),
+         {:docs_v1, _, _, _, _, _, _} = docs <- safe_fetch_docs(path) do
+      docs
+    else
+      _ -> safe_fetch_docs(module)
+    end
+  end
+
+  def fetch_docs(path) when is_binary(path) do
+    safe_fetch_docs(path)
+  end
+
+  @doc false
+  @spec beam_path(module) :: String.t() | nil
+  def beam_path(module) when is_atom(module) do
+    case :code.is_loaded(module) do
+      {:file, [_ | _] = path} -> List.to_string(path)
+      _ -> nil
+    end
+  end
+
+  defp safe_fetch_docs(module_or_path) do
     Code.fetch_docs(module_or_path)
   catch
     # `Code.fetch_docs/1` delegates to `:beam_lib`, which only catches throws.
