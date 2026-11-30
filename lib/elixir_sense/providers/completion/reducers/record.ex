@@ -3,9 +3,9 @@ defmodule ElixirSense.Providers.Completion.Reducers.Record do
 
   alias ElixirSense.Core.Introspection
   alias ElixirSense.Core.Metadata
-  alias ElixirSense.Core.Source
   alias ElixirSense.Core.State
   alias ElixirSense.Core.State.{RecordInfo, TypeInfo}
+  alias ElixirSense.Providers.Plugins.Util
   alias ElixirSense.Providers.Utils.Matcher
   alias ElixirSense.Core.Normalized.Code, as: NormalizedCode
 
@@ -22,9 +22,7 @@ defmodule ElixirSense.Providers.Completion.Reducers.Record do
   A reducer that adds suggestions of record fields.
   """
   def add_fields(hint, env, buffer_metadata, context, acc) do
-    text_before = context.text_before
-
-    case find_record_fields(hint, text_before, env, buffer_metadata, context.cursor_position) do
+    case find_record_fields(hint, context, env, buffer_metadata) do
       {[], _} ->
         {:cont, acc}
 
@@ -49,16 +47,13 @@ defmodule ElixirSense.Providers.Completion.Reducers.Record do
 
   defp find_record_fields(
          hint,
-         text_before,
+         %{cursor_position: cursor_position} = context,
          %State.Env{} = env,
          %Metadata{
            records: records,
            types: metadata_types
-         } = metadata,
-         cursor_position
+         } = metadata
        ) do
-    binding_env = ElixirSense.Core.Binding.from_env(env, metadata, cursor_position)
-
     # check if we are inside local or remote call arguments and parameter is 0, 1 or 2
     # record fields can specified on 0, 1 and 2 position in the argument list
     with %{
@@ -70,7 +65,7 @@ defmodule ElixirSense.Providers.Completion.Reducers.Record do
            cursor_at_option: cursor_at_option
          }
          when npar < 2 <-
-           Source.which_func(text_before, binding_env),
+           Util.which_func(context, env, metadata),
          {mod, fun, true, :mod_fun} <-
            Introspection.actual_mod_fun(
              {m, f},

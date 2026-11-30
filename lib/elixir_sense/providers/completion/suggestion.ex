@@ -53,6 +53,7 @@ defmodule ElixirSense.Providers.Completion.Suggestion do
 
   alias ElixirSense.Core.Metadata
   alias ElixirSense.Providers.Plugins.ModuleStore
+  alias ElixirSense.Providers.Plugins.Util, as: PluginUtil
   alias ElixirSense.Core.State
   alias ElixirSense.Core.Parser
   alias ElixirSense.Core.Source
@@ -83,6 +84,8 @@ defmodule ElixirSense.Providers.Completion.Suggestion do
 
   @type acc :: %{result: [suggestion], reducers: [atom], context: map}
   @type cursor_context :: %{
+          optional(:which_func) => map | nil,
+          optional(:func_call_chain) => list,
           text_before: String.t(),
           text_after: String.t(),
           at_module_body?: boolean(),
@@ -178,6 +181,8 @@ defmodule ElixirSense.Providers.Completion.Suggestion do
 
     acc = %{result: [], reducers: Keyword.keys(reducers), context: context}
 
+    cursor_context = put_call_context(cursor_context, plugins, env, buffer_metadata)
+
     %{result: result} =
       Enum.reduce_while(reducers, acc, fn {key, fun}, acc ->
         if key in acc.reducers do
@@ -191,6 +196,27 @@ defmodule ElixirSense.Providers.Completion.Suggestion do
       plugins
       |> Enum.filter(&function_exported?(&1, :decorate, 1))
       |> Enum.reduce(item, fn module, item -> module.decorate(item) end)
+    end
+  end
+
+  defp put_call_context(cursor_context, plugins, env, buffer_metadata) do
+    cursor_context =
+      Map.put_new_lazy(cursor_context, :which_func, fn ->
+        PluginUtil.which_func(cursor_context, env, buffer_metadata)
+      end)
+
+    if Enum.any?(plugins, &function_exported?(&1, :reduce, 5)) do
+      Map.put_new_lazy(cursor_context, :func_call_chain, fn ->
+        PluginUtil.func_call_chain(
+          cursor_context.text_before,
+          env,
+          buffer_metadata,
+          cursor_context.cursor_position,
+          cursor_context.which_func
+        )
+      end)
+    else
+      cursor_context
     end
   end
 
