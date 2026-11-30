@@ -97,7 +97,61 @@ defmodule ElixirSense.Core.Parser do
   # dropped (for completion).
   def cursor_env(source, {_line, _column} = cursor_position, opts \\ []) do
     {ast, _error} = tolerant_parse(source, cursor_position, opts)
+
+    ast =
+      if Keyword.get(opts, :prune_other_functions, true) do
+        prune_other_function_bodies(ast)
+      else
+        ast
+      end
+
     MetadataBuilder.build(ast, cursor_position).cursor_env
+  end
+
+  @def_kinds [:def, :defp, :defmacro, :defmacrop]
+  @module_kinds [:defmodule, :defimpl, :defprotocol]
+
+  defp prune_other_function_bodies({:__block__, meta, exprs}) when is_list(exprs) do
+    {:__block__, meta, Enum.map(exprs, &prune_other_function_bodies/1)}
+  end
+
+  defp prune_other_function_bodies({kind, meta, [_ | _] = args}) when kind in @module_kinds do
+    case List.last(args) do
+      [{:do, body} | rest] ->
+        {kind, meta, List.replace_at(args, -1, [{:do, prune_module_body(body)} | rest])}
+
+      _ ->
+        {kind, meta, args}
+    end
+  end
+
+  defp prune_other_function_bodies(ast) do
+    ast
+  end
+
+  defp prune_module_body({:__block__, meta, exprs}) when is_list(exprs) do
+    {:__block__, meta, Enum.map(exprs, &prune_module_statement/1)}
+  end
+
+  defp prune_module_body(statement) do
+    prune_module_statement(statement)
+  end
+
+  defp prune_module_statement({kind, meta, [head, [{:do, _} | _]]} = node)
+       when kind in @def_kinds do
+    if ElixirSense.Core.Compiler.Utils.has_cursor?(node) do
+      node
+    else
+      {kind, meta, [head, [do: nil]]}
+    end
+  end
+
+  defp prune_module_statement({kind, _, [_ | _]} = node) when kind in @module_kinds do
+    prune_other_function_bodies(node)
+  end
+
+  defp prune_module_statement(statement) do
+    statement
   end
 
   @doc """

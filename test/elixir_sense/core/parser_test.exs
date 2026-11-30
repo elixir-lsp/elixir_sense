@@ -399,4 +399,82 @@ defmodule ElixirSense.Core.ParserTest do
               }
             }, %Env{function: {:func, 0}}} = parse(source, {4, 8})
   end
+
+  describe "cursor_env/3 pruning other function bodies" do
+    @source """
+    defmodule Pruning do
+      alias Some.Alias
+      @attr 1
+
+      def before(a) do
+        b = a + @attr
+        b
+      end
+
+      defmacro quoting(name) do
+        definition =
+          quote do
+            defp unquote(name)(x), do: x
+          end
+
+        definition
+      end
+
+      for n <- [:one, :two] do
+        def unquote(n)(arg), do: arg
+      end
+
+      defmodule Nested do
+        def nested(c), do: c
+      end
+
+      def after_all(d) do
+        e = d
+        e
+      end
+    end
+
+    defprotocol PruningProto do
+      def size(term)
+    end
+
+    defimpl PruningProto, for: List do
+      def size(list), do: length(list)
+
+      def other(list) do
+        list
+      end
+    end
+    """
+
+    defp envs(position) do
+      full = Parser.cursor_env(@source, position, prune_other_functions: false)
+      pruned = Parser.cursor_env(@source, position)
+      {strip(full), strip(pruned)}
+    end
+
+    defp strip({meta, %Env{} = env}) do
+      vars = Enum.map(env.vars, &{&1.name, &1.type, hd(&1.positions)})
+      attrs = Enum.map(env.attributes, &{&1.name, &1.type, hd(&1.positions)})
+      {meta, %{env | vars: vars, attributes: attrs, scope_id: nil, versioned_vars: nil}}
+    end
+
+    test "matches the full build inside a function" do
+      {full, pruned} = envs({7, 5})
+      assert full == pruned
+      assert %{vars: [{:a, _, _}, {:b, _, _}]} = elem(pruned, 1)
+    end
+
+    test "keeps quoted definitions inside the cursor's function" do
+      {full, pruned} = envs({16, 5})
+      assert full == pruned
+      assert Enum.any?(elem(pruned, 1).vars, &match?({:definition, _, _}, &1))
+    end
+
+    test "matches the full build in generated, nested and impl functions" do
+      for position <- [{20, 32}, {24, 27}, {29, 5}, {38, 35}, {41, 5}] do
+        assert {full, full} = envs(position)
+      end
+    end
+  end
 end
