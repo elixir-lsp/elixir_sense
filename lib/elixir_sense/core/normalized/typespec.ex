@@ -3,22 +3,43 @@ defmodule ElixirSense.Core.Normalized.Typespec do
   A module wrapping internal Elixir Code.Typespec APIs
   """
 
+  alias ElixirSense.Core.Normalized.Code, as: NormalizedCode
+
   @spec get_specs(module) :: [tuple]
   def get_specs(module) do
-    safe_fetch(module, &Code.Typespec.fetch_specs/1)
+    module
+    |> beam_or_module()
+    |> safe_fetch(&Code.Typespec.fetch_specs/1)
     |> extract_specs
   end
 
   @spec get_types(module) :: [tuple]
   def get_types(module) when is_atom(module) do
-    safe_fetch(module, &Code.Typespec.fetch_types/1)
+    module
+    |> beam_or_module()
+    |> safe_fetch(&Code.Typespec.fetch_types/1)
     |> extract_specs
   end
 
   @spec get_callbacks(module) :: [tuple]
   def get_callbacks(module) do
-    safe_fetch(module, &Code.Typespec.fetch_callbacks/1)
+    module
+    |> beam_or_module()
+    |> safe_fetch(&Code.Typespec.fetch_callbacks/1)
     |> extract_specs
+  end
+
+  defp beam_or_module(module) when is_atom(module) do
+    with path when is_binary(path) <- NormalizedCode.beam_path(module),
+         {:ok, beam} <- File.read(path) do
+      beam
+    else
+      _ -> module
+    end
+  end
+
+  defp beam_or_module(other) do
+    other
   end
 
   defp extract_specs({:ok, specs}), do: specs

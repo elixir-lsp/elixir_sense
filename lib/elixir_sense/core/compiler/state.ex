@@ -74,6 +74,9 @@ defmodule ElixirSense.Core.Compiler.State do
           vars_info:
             list(%{optional({atom, non_neg_integer}) => ElixirSense.Core.State.VarInfo.t()}),
           vars_info_per_scope_id: vars_info_per_scope_id_t,
+          vars_info_index: %{
+            optional({{atom(), non_neg_integer()}, {pos_integer, pos_integer}}) => [scope_id_t]
+          },
           scope_id_count: non_neg_integer,
           scope_ids: list(scope_id_t),
           typespec: nil | {atom, arity},
@@ -119,6 +122,7 @@ defmodule ElixirSense.Core.Compiler.State do
             calls: %{},
             vars_info: [%{}],
             vars_info_per_scope_id: %{},
+            vars_info_index: %{},
             scope_id_count: 0,
             scope_ids: [0],
             typespec: nil,
@@ -712,13 +716,12 @@ defmodule ElixirSense.Core.Compiler.State do
         %{vars: vars, unused: unused},
         restore_version_counter \\ false
       ) do
-    %__MODULE__{} = state = maybe_move_vars_to_outer_scope(state)
+    %__MODULE__{} = state = state |> maybe_move_vars_to_outer_scope() |> store_closed_scope_vars()
 
     state = %{
       state
       | scope_ids: tl(state.scope_ids),
         vars_info: tl(state.vars_info),
-        vars_info_per_scope_id: update_vars_info_per_scope_id(state),
         # restore elixir_ex fields
         vars: vars
     }
@@ -739,11 +742,12 @@ defmodule ElixirSense.Core.Compiler.State do
         unused: unused,
         tainted_function: tainted_function
       }) do
+    state = store_closed_scope_vars(state)
+
     %__MODULE__{
       state
       | scope_ids: tl(state.scope_ids),
         vars_info: tl(state.vars_info),
-        vars_info_per_scope_id: update_vars_info_per_scope_id(state),
         # restore elixir_ex fields
         vars: vars,
         # restore versioning
@@ -754,32 +758,33 @@ defmodule ElixirSense.Core.Compiler.State do
     }
   end
 
-  defp update_vars_info_per_scope_id(state) do
+  defp store_closed_scope_vars(%__MODULE__{} = state) do
     [scope_id | _other_scope_ids] = state.scope_ids
     [current_scope_vars | _other_scope_vars] = state.vars_info
 
-    for {scope_id, vars} <- state.vars_info_per_scope_id, into: %{} do
-      updated_vars =
-        for {key, var} <- vars, into: %{} do
-          updated_var =
-            case Map.get(current_scope_vars, key) do
-              nil ->
-                var
+    {vars_info_per_scope_id, vars_info_index} =
+      Enum.reduce(
+        current_scope_vars,
+        {state.vars_info_per_scope_id, state.vars_info_index},
+        fn {key, var}, {per_scope_id, index} ->
+          var_id = {key, hd(var.positions)}
 
-              scope_var ->
-                if hd(scope_var.positions) == hd(var.positions) do
-                  scope_var
-                else
-                  var
-                end
-            end
+          per_scope_id =
+            index
+            |> Map.get(var_id, [])
+            |> Enum.reduce(per_scope_id, fn closed_scope_id, acc ->
+              Map.update!(acc, closed_scope_id, &Map.put(&1, key, var))
+            end)
 
-          {key, updated_var}
+          {per_scope_id, Map.update(index, var_id, [scope_id], &[scope_id | &1])}
         end
+      )
 
-      {scope_id, updated_vars}
-    end
-    |> Map.put(scope_id, current_scope_vars)
+    %__MODULE__{
+      state
+      | vars_info_per_scope_id: Map.put(vars_info_per_scope_id, scope_id, current_scope_vars),
+        vars_info_index: vars_info_index
+    }
   end
 
   def reset_read(%{vars: {_, write}} = s, %{vars: {read, _}}) do

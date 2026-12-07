@@ -1,10 +1,9 @@
 defmodule ElixirSense.Providers.Completion.Reducers.Params do
   @moduledoc false
 
-  alias ElixirSense.Core.Binding
   alias ElixirSense.Core.Introspection
   alias ElixirSense.Core.Metadata
-  alias ElixirSense.Core.Source
+  alias ElixirSense.Providers.Plugins.Util
   alias ElixirSense.Providers.Utils.Matcher
 
   @type param_option :: %{
@@ -19,10 +18,6 @@ defmodule ElixirSense.Providers.Completion.Reducers.Params do
   A reducer that adds suggestions of keyword list options.
   """
   def add_options(hint, env, buffer_metadata, cursor_context, acc) do
-    prefix = cursor_context.text_before
-
-    binding_env = Binding.from_env(env, buffer_metadata, cursor_context.cursor_position)
-
     %Metadata{mods_funs_to_positions: mods_funs, types: metadata_types} = buffer_metadata
 
     with %{
@@ -32,7 +27,7 @@ defmodule ElixirSense.Providers.Completion.Reducers.Params do
            cursor_at_option: cursor_at_option,
            npar: npar
          } <-
-           Source.which_func(prefix, binding_env),
+           Util.which_func(cursor_context, env, buffer_metadata),
          {mod, fun, true, :mod_fun} <-
            Introspection.actual_mod_fun(
              {mod, fun},

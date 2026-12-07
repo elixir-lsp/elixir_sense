@@ -114,6 +114,22 @@ defmodule ElixirSense.Core.Normalized.CodeTest do
     assert is_tuple(Code.get_docs(:lists, :moduledoc))
   end
 
+  describe "fetch_docs/1 by module" do
+    test "reads the beam the module was loaded from" do
+      assert Code.beam_path(Enum) == List.to_string(:code.which(Enum))
+      assert Code.fetch_docs(Enum) == Elixir.Code.fetch_docs(Enum)
+    end
+
+    test "falls back for modules without a beam file" do
+      assert Code.beam_path(:erlang) == nil
+      assert Code.beam_path(ElixirSenseExample.NotExistingModule) == nil
+
+      [{module, _}] = Elixir.Code.compile_string("defmodule FetchDocsInMemory do end")
+      assert Code.beam_path(module) == nil
+      assert Code.fetch_docs(module) == Elixir.Code.fetch_docs(module)
+    end
+  end
+
   describe "malformed beam files" do
     @tag :tmp_dir
     test "return nil instead of raising when the beam is corrupt", %{tmp_dir: tmp_dir} do
