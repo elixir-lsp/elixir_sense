@@ -1661,12 +1661,20 @@ defmodule ElixirSense.Core.ElixirTypes do
   defp pattern_meta({_form, meta, _args}) when is_list(meta), do: meta
   defp pattern_meta(_), do: []
 
+  # Elixir 1.21 represents a recursive type as a lazy node, `{id, equations,
+  # generator}`, not a map. It is a descriptor like any other and must reach
+  # native typing and rendering unchanged.
+  defguardp is_recursive_node(descr)
+            when is_tuple(descr) and tuple_size(descr) == 3 and
+                   is_reference(elem(descr, 0)) and is_map(elem(descr, 1)) and
+                   is_function(elem(descr, 2), 1)
+
   # Convert a Module.Types.Descr to an ElixirSense shape via Descr.to_quoted/1.
   defp to_shape_eager(descr) do
-    if available?() and is_map(descr) do
+    if available?() and (is_map(descr) or is_recursive_node(descr)) do
       try do
         # not_set() has an :optional key that to_quoted doesn't handle.
-        if is_map_key(descr, :optional) do
+        if is_map(descr) and is_map_key(descr, :optional) do
           optional_descr = Map.delete(descr, :optional)
 
           if map_size(optional_descr) > 0 do
@@ -1702,6 +1710,11 @@ defmodule ElixirSense.Core.ElixirTypes do
   # Convert Descr.to_quoted/1 AST output into ElixirSense shapes.
   defp quoted_to_shape(quoted) do
     case quoted do
+      # Keep the finite outer structure. A recursive reference quotes as a
+      # variable and falls through to nil, leaving only that position unknown.
+      {:recur, [], [{_name, [], nil}, body]} ->
+        quoted_to_shape(body)
+
       {:term, [], []} ->
         nil
 
@@ -2137,14 +2150,6 @@ defmodule ElixirSense.Core.ElixirTypes do
   # (`:closed`/`nil`/`:open`): a `:closed` tail coerces to a closed_map and
   # `nil`/`:open` stay open.
   def coerce_var_type_public(type_like), do: coerce_var_type(type_like)
-
-  # Elixir 1.21 represents a recursive type as a lazy node, `{id, equations,
-  # generator}`, not a map. It is a descriptor like any other and must reach
-  # native typing and rendering unchanged. It has no structural shape.
-  defguardp is_recursive_node(descr)
-            when is_tuple(descr) and tuple_size(descr) == 3 and
-                   is_reference(elem(descr, 0)) and is_map(elem(descr, 1)) and
-                   is_function(elem(descr, 2), 1)
 
   # Binding shapes are best-effort; seeding them as *static* descrs would collapse
   # intersections/matches to none() and filter out valid clauses. The compiler

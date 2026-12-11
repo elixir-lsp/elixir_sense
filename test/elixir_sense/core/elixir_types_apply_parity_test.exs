@@ -337,13 +337,19 @@ defmodule ElixirSense.Core.ElixirTypesApplyParityTest do
         refute ElixirTypes.descr_dynamic?(ElixirTypes.coerce_var_type_public(tree))
       end
 
-      test "renders natively and has no structural shape", %{tree: tree} do
+      test "renders natively and retains the outer shape without unfolding indefinitely", %{
+        tree: tree
+      } do
         var = %ElixirSense.Core.State.VarInfo{name: :tree, elixir_types_descr: tree}
 
         assert ElixirSense.Core.TypePresentation.render_var(%ElixirSense.Core.Binding{}, var) ==
                  {:ok, "recur(t1, :leaf or {:branch, t1})"}
 
-        assert ElixirTypes.to_shape(tree) == nil
+        assert ElixirTypes.to_shape(tree) ==
+                 {:union, [{:atom, :leaf}, {:tuple, 2, [{:atom, :branch}, nil]}]}
+
+        assert ElixirTypes.to_shape(Descr.tuple([tree])) ==
+                 {:tuple, 1, [ElixirTypes.to_shape(tree)]}
       end
 
       test "is usable as an argument when applying a signature", %{tree: tree} do
