@@ -500,7 +500,7 @@ defmodule ElixirSense.Core.ElixirTypesTest do
     test "handles closed map" do
       # A closed descr round-trips to a `:closed` tail (literal-complete), so the
       # descr round-trip is closed-by-default.
-      assert ElixirTypes.to_shape(Module.Types.Descr.closed_map(foo: Module.Types.Descr.binary())) ==
+      assert ElixirTypes.to_shape(DescrCompat.closed_map(foo: Module.Types.Descr.binary())) ==
                {:map, [foo: {:binary, nil}], :closed}
     end
 
@@ -550,14 +550,14 @@ defmodule ElixirSense.Core.ElixirTypesTest do
       # open_map with atom key fields: known fields are extracted AND the open
       # tail is preserved (`:open`) — the quoted form carries the `{:..., [], nil}`
       # open marker, distinguishing it from a closed map (nil tail).
-      assert ElixirTypes.to_shape(Module.Types.Descr.open_map(foo: Module.Types.Descr.binary())) ==
+      assert ElixirTypes.to_shape(DescrCompat.open_map(foo: Module.Types.Descr.binary())) ==
                {:map, [foo: {:binary, nil}], :open}
 
       # Elixir 1.20 removed the open_map/2 "default" form (replaced by domain
       # keys). An open map with multiple atom fields still has all known fields
       # extracted and keeps the `:open` tail (keys come back sorted).
       assert ElixirTypes.to_shape(
-               Module.Types.Descr.open_map(
+               DescrCompat.open_map(
                  foo: Module.Types.Descr.binary(),
                  bar: Module.Types.Descr.integer()
                )
@@ -569,22 +569,18 @@ defmodule ElixirSense.Core.ElixirTypesTest do
       # rather than dropping it. (open_map also admits other domains, hence
       # membership rather than equality.)
       #
-      # A domain-keyed open map carries NO `{:..., [], nil}` open marker in its
-      # quoted form — openness is encoded by the domain keys themselves
-      # (`atom() => term()`, `integer() => binary()`, ...) — so `to_shape` gives it
-      # a `nil` (PARTIAL) tail, never `:closed`. The `:closed` coercion path
-      # (maybe_closed_map_descr) refuses to close a map with domain keys, and a
-      # `nil`-partial tail coerces OPEN anyway, so this is not a soundness hazard.
-      # `Descr.to_domain_keys/1` (and the domain-key map representation it feeds)
-      # is 1.20-only; on 1.18/1.19 there is no domain-keyed map form to exercise.
+      # Elixir 1.20 represents openness through domain keys; 1.21 emits an
+      # explicit open marker alongside the restricted domains.
+      # Domain-keyed maps are supported by Elixir 1.20 and later.
       if DescrCompat.to_domain_keys?() do
         descr =
-          Module.Types.Descr.open_map([
+          DescrCompat.open_map([
             {Module.Types.Descr.to_domain_keys(Module.Types.Descr.integer()),
              Module.Types.Descr.binary()}
           ])
 
-        assert {:map, fields, nil} = ElixirTypes.to_shape(descr)
+        assert {:map, fields, tail} = ElixirTypes.to_shape(descr)
+        assert tail in [nil, :open]
         assert {{:domain, {:integer, nil}}, {:binary, nil}} in fields
       end
     end
@@ -619,21 +615,21 @@ defmodule ElixirSense.Core.ElixirTypesTest do
 
     test "handles pid/port/reference through compatible subtypes" do
       assert ElixirTypes.to_shape(
-               Module.Types.Descr.intersection(
+               DescrCompat.intersection(
                  Module.Types.Descr.pid(),
                  Module.Types.Descr.term()
                )
              ) == :pid
 
       assert ElixirTypes.to_shape(
-               Module.Types.Descr.intersection(
+               DescrCompat.intersection(
                  Module.Types.Descr.port(),
                  Module.Types.Descr.term()
                )
              ) == :port
 
       assert ElixirTypes.to_shape(
-               Module.Types.Descr.intersection(
+               DescrCompat.intersection(
                  Module.Types.Descr.reference(),
                  Module.Types.Descr.term()
                )
@@ -721,28 +717,27 @@ defmodule ElixirSense.Core.ElixirTypesTest do
       end
     end
 
-    test "handles not_set" do
-      assert ElixirTypes.to_shape(Module.Types.Descr.not_set()) == :not_set
-    end
+    test "handles optional and explicitly absent map fields" do
+      descr =
+        DescrCompat.open_map(
+          optional: {Module.Types.Descr.integer(), true},
+          absent: {Module.Types.Descr.none(), true}
+        )
 
-    test "handles if_set" do
-      # if_set makes a type optional in a map
-      optional_int = Module.Types.Descr.if_set(Module.Types.Descr.integer())
-      assert ElixirTypes.to_shape(optional_int) == {:optional, {:integer, nil}}
-
-      optional_atom = Module.Types.Descr.if_set(Module.Types.Descr.atom())
-      assert ElixirTypes.to_shape(optional_atom) == {:optional, :atom}
+      assert {:map, fields, :open} = ElixirTypes.to_shape(descr)
+      assert {:optional, {:integer, nil}} == fields[:optional]
+      assert :not_set == fields[:absent]
     end
 
     test "handles cross-family unions" do
       # integer() | atom() — a union across different type families
-      union = Module.Types.Descr.union(Module.Types.Descr.integer(), Module.Types.Descr.atom())
+      union = DescrCompat.union(Module.Types.Descr.integer(), Module.Types.Descr.atom())
       assert ElixirTypes.to_shape(union) == {:union, [:atom, {:integer, nil}]}
 
       # integer() | binary() | nil
       union2 =
-        Module.Types.Descr.union(
-          Module.Types.Descr.union(Module.Types.Descr.integer(), Module.Types.Descr.binary()),
+        DescrCompat.union(
+          DescrCompat.union(Module.Types.Descr.integer(), Module.Types.Descr.binary()),
           Module.Types.Descr.atom([nil])
         )
 
@@ -788,12 +783,12 @@ defmodule ElixirSense.Core.ElixirTypesTest do
       # open: the upper bound admits maps with OTHER keys, so it is a supertype of
       # the closed map %{a: integer()}.
       assert Descr.subtype?(
-               DescrCompat.upper_bound(Descr.closed_map(a: Descr.integer())),
+               DescrCompat.upper_bound(DescrCompat.closed_map(a: Descr.integer())),
                DescrCompat.upper_bound(coerced)
              )
 
       # ...and STRICTLY a supertype: an open map with another key is admitted.
-      with_other = Descr.closed_map(a: Descr.integer(), b: Descr.binary())
+      with_other = DescrCompat.closed_map(a: Descr.integer(), b: Descr.binary())
       assert Descr.subtype?(DescrCompat.upper_bound(with_other), DescrCompat.upper_bound(coerced))
     end
 
@@ -803,12 +798,12 @@ defmodule ElixirSense.Core.ElixirTypesTest do
       coerced = ElixirTypes.coerce_var_type_public(shape)
       # closed: still a (dynamic-wrapped) supertype of the closed original...
       assert Descr.subtype?(
-               DescrCompat.upper_bound(Descr.closed_map(a: Descr.integer())),
+               DescrCompat.upper_bound(DescrCompat.closed_map(a: Descr.integer())),
                DescrCompat.upper_bound(coerced)
              )
 
       # ...but NOT of an open map / a map with another key (it excludes them).
-      with_other = Descr.closed_map(a: Descr.integer(), b: Descr.binary())
+      with_other = DescrCompat.closed_map(a: Descr.integer(), b: Descr.binary())
       refute Descr.subtype?(DescrCompat.upper_bound(with_other), DescrCompat.upper_bound(coerced))
     end
 
@@ -817,7 +812,7 @@ defmodule ElixirSense.Core.ElixirTypesTest do
 
       coerced = ElixirTypes.coerce_var_type_public(shape)
       # nil is PARTIAL; coercion must NOT close it.
-      with_other = Descr.closed_map(a: Descr.integer(), b: Descr.binary())
+      with_other = DescrCompat.closed_map(a: Descr.integer(), b: Descr.binary())
       assert Descr.subtype?(DescrCompat.upper_bound(with_other), DescrCompat.upper_bound(coerced))
     end
 
@@ -825,7 +820,7 @@ defmodule ElixirSense.Core.ElixirTypesTest do
       shape = {:map, [a: {:integer, nil}], :open}
 
       coerced = ElixirTypes.coerce_var_type_public(shape)
-      with_other = Descr.closed_map(a: Descr.integer(), b: Descr.binary())
+      with_other = DescrCompat.closed_map(a: Descr.integer(), b: Descr.binary())
       assert Descr.subtype?(DescrCompat.upper_bound(with_other), DescrCompat.upper_bound(coerced))
     end
 
@@ -836,7 +831,7 @@ defmodule ElixirSense.Core.ElixirTypesTest do
       # The empty closed map admits ONLY %{}, so it is NOT a supertype of a
       # non-empty map.
       refute Descr.subtype?(
-               DescrCompat.upper_bound(Descr.closed_map(a: Descr.integer())),
+               DescrCompat.upper_bound(DescrCompat.closed_map(a: Descr.integer())),
                DescrCompat.upper_bound(coerced)
              )
 
@@ -855,13 +850,13 @@ defmodule ElixirSense.Core.ElixirTypesTest do
       # Domain keys are dropped by coercion, so the closed variant would be the
       # empty map; staying OPEN means a non-empty map is still admitted.
       assert Descr.subtype?(
-               DescrCompat.upper_bound(Descr.closed_map(a: Descr.integer())),
+               DescrCompat.upper_bound(DescrCompat.closed_map(a: Descr.integer())),
                DescrCompat.upper_bound(coerced)
              )
     end
 
     test "EXACT closed round-trip: closed descr -> to_shape (:closed) -> coerce == dynamic(closed)" do
-      closed = Descr.closed_map(a: Descr.integer(), b: Descr.binary())
+      closed = DescrCompat.closed_map(a: Descr.integer(), b: Descr.binary())
 
       shape = ElixirTypes.to_shape(closed)
       # to_shape now yields a `:closed` tail; the default coercion closes it.
@@ -1199,8 +1194,10 @@ defmodule ElixirSense.Core.ElixirTypesTest do
       end
     end
 
-    test "not_set() converts to :not_set shape" do
-      assert ElixirTypes.to_shape(Descr.not_set()) == :not_set
+    if Code.ensure_loaded?(Descr) and function_exported?(Descr, :not_set, 0) do
+      test "legacy standalone not_set() converts to :not_set shape" do
+        assert ElixirTypes.to_shape(Descr.not_set()) == :not_set
+      end
     end
 
     test "open tuple keeps the {:tuple_open, _} shape" do
@@ -1224,8 +1221,8 @@ defmodule ElixirSense.Core.ElixirTypesTest do
     end
 
     test "a negation member degrades the type to nil (not silently dropped)" do
-      negated = Descr.negation(Descr.binary())
-      union = Descr.union(Descr.integer(), negated)
+      negated = DescrCompat.negation(Descr.binary())
+      union = DescrCompat.union(Descr.integer(), negated)
       assert ElixirTypes.to_shape(union) == nil
     end
 
@@ -1238,8 +1235,8 @@ defmodule ElixirSense.Core.ElixirTypesTest do
 
     test "nil-tail (partial) map shapes coerce to an OPEN map (not closed)" do
       descr = ElixirTypes.coerce_var_type_public({:map, [foo: {:integer, nil}], nil})
-      fuller = Descr.dynamic(Descr.closed_map(foo: Descr.integer(), bar: Descr.binary()))
-      refute Descr.empty?(Descr.intersection(descr, fuller))
+      fuller = Descr.dynamic(DescrCompat.closed_map(foo: Descr.integer(), bar: Descr.binary()))
+      refute Descr.empty?(DescrCompat.intersection(descr, fuller))
     end
 
     test "a loaded struct coerces to a closed map over the FULL field set" do
@@ -1251,16 +1248,16 @@ defmodule ElixirSense.Core.ElixirTypesTest do
       real_pairs =
         [{:__struct__, Descr.atom([Date])}] ++ for(k <- full_keys, do: {k, Descr.term()})
 
-      real = Descr.dynamic(Descr.closed_map(real_pairs))
+      real = Descr.dynamic(DescrCompat.closed_map(real_pairs))
 
-      refute Descr.empty?(Descr.intersection(descr, real))
+      refute Descr.empty?(DescrCompat.intersection(descr, real))
 
       partial =
         Descr.dynamic(
-          Descr.closed_map([{:__struct__, Descr.atom([Date])}, {:year, Descr.integer()}])
+          DescrCompat.closed_map([{:__struct__, Descr.atom([Date])}, {:year, Descr.integer()}])
         )
 
-      assert Descr.empty?(Descr.intersection(descr, partial))
+      assert Descr.empty?(DescrCompat.intersection(descr, partial))
     end
 
     test "descr_to_string renders via the compiler's to_quoted_string" do

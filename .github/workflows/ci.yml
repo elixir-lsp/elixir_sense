@@ -18,10 +18,6 @@ jobs:
         # We test on OTP 27, 28, 29 (the latest three releases), falling back
         # to the latest OTP each Elixir version supports.
         include:
-          # 1.16 supports OTP 24-26 — latest is 26.
-          - elixir: 1.16.x
-            otp: 26.x
-            tests_may_fail: false
           # 1.17 supports OTP 25-27 — latest is 27.
           - elixir: 1.17.x
             otp: 27.x
@@ -45,6 +41,16 @@ jobs:
             otp: 28.x
             tests_may_fail: false
           - elixir: 1.20.x
+            otp: 29.x
+            tests_may_fail: false
+          # 1.21 supports OTP 27-29. Use the exact release candidate until 1.21.0.
+          - elixir: 1.21.0-rc.0
+            otp: 27.x
+            tests_may_fail: false
+          - elixir: 1.21.0-rc.0
+            otp: 28.x
+            tests_may_fail: false
+          - elixir: 1.21.0-rc.0
             otp: 29.x
             tests_may_fail: false
     env:
@@ -71,9 +77,6 @@ jobs:
       matrix:
         # Same matrix as mix_test (Linux).
         include:
-          - elixir: 1.16.x
-            otp: 26.x
-            tests_may_fail: false
           - elixir: 1.17.x
             otp: 27.x
             tests_may_fail: false
@@ -93,6 +96,15 @@ jobs:
             otp: 28.x
             tests_may_fail: false
           - elixir: 1.20.x
+            otp: 29.x
+            tests_may_fail: false
+          - elixir: 1.21.0-rc.0
+            otp: 27.x
+            tests_may_fail: false
+          - elixir: 1.21.0-rc.0
+            otp: 28.x
+            tests_may_fail: false
+          - elixir: 1.21.0-rc.0
             otp: 29.x
             tests_may_fail: false
     env:

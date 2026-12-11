@@ -9,6 +9,7 @@ defmodule ElixirSense.Core.Compiler.Fn do
   # See ElixirSense.Core.Compiler.@stamp_version — gates version stamping
   # on `fn` to host Elixir 1.20+ (commit 603602e67 — reverse arrows).
   @stamp_version Version.match?(System.version(), ">= 1.20.0-dev")
+  @prepare_capture_args Version.match?(System.version(), ">= 1.21.0-dev")
 
   def expand(meta, clauses, s, e) when is_list(clauses) do
     transformer = fn
@@ -151,6 +152,15 @@ defmodule ElixirSense.Core.Compiler.Fn do
             end
           else
             false
+          end
+
+        # On 1.21 the compiler allocates capture arguments before choosing
+        # between a direct capture and an anonymous function.
+        se =
+          if @prepare_capture_args and res != false do
+            %{se | unused: se.unused + length(args)}
+          else
+            se
           end
 
         dot = {{:., dot_meta, [e_left, right]}, require_meta, args}

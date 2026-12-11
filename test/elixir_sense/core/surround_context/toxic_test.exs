@@ -3,6 +3,13 @@ defmodule ElixirSense.Core.SurroundContext.ToxicTest do
 
   alias ElixirSense.Core.SurroundContext.Toxic
 
+  test "identifier ranges count every codepoint in a combining sequence" do
+    assert %{begin: {1, 1}, end: {1, 3}} = Toxic.surround_context("थि()", {1, 1})
+    assert %{begin: {1, 1}, end: {1, 7}} = Toxic.surround_context("Mod.थि()", {1, 5})
+    assert %{begin: {1, 1}, end: {1, 4}} = Toxic.surround_context("@थि", {1, 2})
+    assert %{begin: {1, 2}, end: {1, 4}} = Toxic.surround_context("[थि: 1]", {1, 2})
+  end
+
   describe "surround_context/2 matches Code.Fragment for navigable shapes" do
     # Each entry is parsed at the given column and must equal Code.Fragment.surround_context/2
     # (same begin/end/context), because the locators feed `context` to `SurroundContext.to_binding`

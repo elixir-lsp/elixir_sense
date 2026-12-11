@@ -1,5 +1,6 @@
 defmodule ElixirSense.Core.BindingTest do
   use ExUnit.Case, async: false
+  alias ElixirSense.Test.DescrCompat
   alias ElixirSense.Core.Binding
   alias ElixirSense.Core.ElixirTypes
   alias ElixirSense.Core.State.AttributeInfo
@@ -1963,7 +1964,7 @@ defmodule ElixirSense.Core.BindingTest do
                      Module.Types.Descr.integer(),
                      Module.Types.Descr.dynamic()
                    ],
-                   Module.Types.Descr.closed_map([
+                   DescrCompat.closed_map([
                      {:__struct__, Module.Types.Descr.atom([MyMod])},
                      {:abc, Module.Types.Descr.dynamic()}
                    ])}
@@ -4264,7 +4265,7 @@ defmodule ElixirSense.Core.BindingTest do
       # faithful through the `coerce_var_type_public/1` (dynamic-wrapping) path.
       d = &Descr.dynamic/1
       a = Descr.integer()
-      b = Descr.union(Descr.integer(), Descr.float())
+      b = DescrCompat.union(Descr.integer(), Descr.float())
 
       assert Descr.subtype?(d.(a), d.(b)) == Descr.subtype?(a, b)
       assert Descr.disjoint?(d.(a), d.(b)) == Descr.disjoint?(a, b)

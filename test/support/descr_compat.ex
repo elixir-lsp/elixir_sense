@@ -20,7 +20,22 @@ defmodule ElixirSense.Test.DescrCompat do
   cleanly even on 1.16/1.17 (no `Module.Types.Descr` module at all).
   """
 
+  alias ElixirSense.Core.ElixirTypes
+
   @descr Module.Types.Descr
+
+  defdelegate union(left, right), to: ElixirTypes, as: :descr_union
+  defdelegate intersection(left, right), to: ElixirTypes, as: :descr_intersection
+  defdelegate open_map(pairs), to: ElixirTypes, as: :descr_open_map
+  defdelegate closed_map(pairs), to: ElixirTypes, as: :descr_closed_map
+
+  if Code.ensure_loaded?(@descr) and function_exported?(@descr, :opt_difference, 2) do
+    defdelegate difference(left, right), to: @descr, as: :opt_difference
+    defdelegate negation(descr), to: @descr, as: :opt_negation
+  else
+    defdelegate difference(left, right), to: @descr
+    defdelegate negation(descr), to: @descr
+  end
 
   @doc "True when `Descr.bitstring/0` is available (1.20+)."
   def bitstring?, do: exported?(:bitstring, 0)

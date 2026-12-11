@@ -1184,6 +1184,8 @@ defmodule ElixirSense.Core.Compiler.State do
     end
   end
 
+  defp spec_ast_to_shape({:.., _, [_left, _right]}, _module), do: {:integer, nil}
+
   defp spec_ast_to_shape({name, _, args} = ast, module) when is_atom(name) and is_list(args) do
     case {name, args} do
       {:any, []} ->
@@ -1338,8 +1340,6 @@ defmodule ElixirSense.Core.Compiler.State do
         end
     end
   end
-
-  defp spec_ast_to_shape({:.., _, [_left, _right]}, _module), do: {:integer, nil}
 
   defp spec_ast_to_shape({{:., _, [remote, type]}, _, args}, module) do
     resolved_remote = resolve_spec_module(remote, module)
@@ -2035,6 +2035,50 @@ defmodule ElixirSense.Core.Compiler.State do
       end)
 
     %{state | vars_info: [h | t]}
+  end
+
+  # Version numbers restart for each function clause. Match the closed
+  # function scope first, then update copies of that binding in nested scopes.
+  def refine_assignment_types(state, scope_id, types) do
+    Enum.reduce(types, state, fn {key, type}, state ->
+      case get_in(state.vars_info_per_scope_id, [scope_id, key]) do
+        %VarInfo{elixir_types_descr: nil, positions: [pos | _]} = var ->
+          ids = Map.get(state.vars_info_index, {key, pos}, [scope_id])
+
+          scopes =
+            Enum.reduce(ids, state.vars_info_per_scope_id, fn id, acc ->
+              put_in(acc, [id, key], %{var | elixir_types_descr: type})
+            end)
+
+          # Read hints use the line snapshots. Preserve existing flow-sensitive
+          # descriptors and only fill in the missing type for this binding.
+          lines =
+            Enum.reduce(var.positions, state.lines_to_env, fn {line, _}, lines ->
+              case Map.fetch(lines, line) do
+                {:ok, env} ->
+                  vars =
+                    Enum.map(env.vars, fn
+                      %VarInfo{scope_id: ^scope_id, elixir_types_descr: nil} = v
+                      when {v.name, v.version} == key ->
+                        %{v | elixir_types_descr: type}
+
+                      v ->
+                        v
+                    end)
+
+                  Map.put(lines, line, %{env | vars: vars})
+
+                :error ->
+                  lines
+              end
+            end)
+
+          %{state | vars_info_per_scope_id: scopes, lines_to_env: lines}
+
+        _ ->
+          state
+      end
+    end)
   end
 
   def extract_position(meta) do

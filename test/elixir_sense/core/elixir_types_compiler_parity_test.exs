@@ -25,7 +25,7 @@ defmodule ElixirSense.Core.ElixirTypesCompilerParityTest do
     mapset_fields =
       [{:__struct__, Descr.atom([MapSet])} | for(k <- [:map], do: {k, Descr.dynamic()})]
 
-    uri_str_or_nil = Descr.union(Descr.binary(), Descr.atom([nil]))
+    uri_str_or_nil = DescrCompat.union(Descr.binary(), Descr.atom([nil]))
 
     uri_field_pairs =
       for k <- [:port, :scheme, :path, :host, :userinfo, :query, :fragment, :authority],
@@ -67,20 +67,20 @@ defmodule ElixirSense.Core.ElixirTypesCompilerParityTest do
       {"list(integer())", Descr.list(Descr.integer())},
       {"list(atom())", Descr.list(Descr.atom())},
       {"non_empty_list(integer())", Descr.non_empty_list(Descr.integer())},
-      {"union :ok | integer()", Descr.union(Descr.atom([:ok]), Descr.integer())},
-      {"union boolean | binary", Descr.union(Descr.boolean(), Descr.binary())},
-      {"union :ok | :error", Descr.union(Descr.atom([:ok]), Descr.atom([:error]))},
-      {"open_map foo:integer", Descr.open_map(foo: Descr.integer())},
-      {"open_map optional foo", Descr.open_map(foo: Descr.if_set(Descr.integer()))},
+      {"union :ok | integer()", DescrCompat.union(Descr.atom([:ok]), Descr.integer())},
+      {"union boolean | binary", DescrCompat.union(Descr.boolean(), Descr.binary())},
+      {"union :ok | :error", DescrCompat.union(Descr.atom([:ok]), Descr.atom([:error]))},
+      {"open_map foo:integer", DescrCompat.open_map(foo: Descr.integer())},
+      {"open_map optional foo", DescrCompat.open_map(foo: {Descr.integer(), true})},
       {"closed tuple {:ok, integer()}", Descr.tuple([Descr.atom([:ok]), Descr.integer()])},
       {"open tuple {:ok, ...}", Descr.open_tuple([Descr.atom([:ok])])},
-      {"Date struct", Descr.closed_map(date_fields)},
-      {"MapSet struct", Descr.closed_map(mapset_fields)},
-      {"URI struct", Descr.closed_map(uri_fields)},
+      {"Date struct", DescrCompat.closed_map(date_fields)},
+      {"MapSet struct", DescrCompat.closed_map(mapset_fields)},
+      {"URI struct", DescrCompat.closed_map(uri_fields)},
       {"dynamic()", Descr.dynamic()},
       {"dynamic(integer())", Descr.dynamic(Descr.integer())},
       {"dynamic(:ok)", Descr.dynamic(Descr.atom([:ok]))},
-      {"negation atom() and not :a", Descr.difference(Descr.atom(), Descr.atom([:a]))}
+      {"negation atom() and not :a", DescrCompat.difference(Descr.atom(), Descr.atom([:a]))}
     ] ++ bitstring_entries ++ fun_entries
   end
 
@@ -189,10 +189,10 @@ defmodule ElixirSense.Core.ElixirTypesCompilerParityTest do
       # tightened fidelity guarantee — the descr round-trip is now closed-by-
       # default; no opt-in flag is needed (the old `closed_literals` opt is gone).
       closed_corpus = [
-        {"closed %{a: integer}", Descr.closed_map(a: Descr.integer())},
+        {"closed %{a: integer}", DescrCompat.closed_map(a: Descr.integer())},
         {"closed %{a: integer, b: binary}",
-         Descr.closed_map(a: Descr.integer(), b: Descr.binary())},
-        {"Date struct", Descr.closed_map(date_struct_fields())}
+         DescrCompat.closed_map(a: Descr.integer(), b: Descr.binary())},
+        {"Date struct", DescrCompat.closed_map(date_struct_fields())}
       ]
 
       failures =
@@ -234,12 +234,12 @@ defmodule ElixirSense.Core.ElixirTypesCompilerParityTest do
 
       # An open-map descr round-trips to an `:open` tail, which coercion must NOT
       # close — it would unsoundly exclude maps with other keys.
-      open = Descr.open_map(a: Descr.integer())
+      open = DescrCompat.open_map(a: Descr.integer())
       shape = ElixirTypes.to_shape(open)
       assert {:map, _fields, :open} = shape
 
       coerced = ElixirTypes.coerce_var_type_public(shape)
-      with_other = Descr.closed_map(a: Descr.integer(), b: Descr.binary())
+      with_other = DescrCompat.closed_map(a: Descr.integer(), b: Descr.binary())
 
       assert Descr.subtype?(
                DescrCompat.upper_bound(with_other),

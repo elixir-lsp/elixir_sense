@@ -963,7 +963,8 @@ defmodule ElixirSense.Core.Compiler.Clauses do
   end
 
   defp closest_env_clauses(%ElixirSense.Core.Compiler.State{closest_env: {{_, _}, _dist, env}})
-       when not is_nil(env), do: env
+       when not is_nil(env),
+       do: env
 
   defp closest_env_clauses(_), do: nil
 
@@ -1015,7 +1016,10 @@ defmodule ElixirSense.Core.Compiler.Clauses do
         case ElixirTypes.of_match(
                native_pattern,
                expected_descr,
-               {:variable_match, match_label},
+               # The matched value has no AST here, stand in for it with an
+               # opaque variable. It must not be a literal: a literal such as a
+               # tuple of atoms is typed as itself and leaks into the pattern.
+               {match_label, [], nil},
                module,
                function,
                file,

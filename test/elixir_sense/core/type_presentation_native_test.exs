@@ -8,6 +8,7 @@ defmodule ElixirSense.Core.TypePresentationNativeTest do
   """
   use ExUnit.Case, async: false
 
+  alias ElixirSense.Test.DescrCompat
   alias ElixirSense.Core.Binding
   alias ElixirSense.Core.ElixirTypes
   alias ElixirSense.Core.Metadata
@@ -42,7 +43,7 @@ defmodule ElixirSense.Core.TypePresentationNativeTest do
   test "render_hint/3 attributes a native-descr-backed var as source: :native" do
     if ElixirTypes.available?() do
       descr =
-        Descr.union(Descr.binary(), Descr.atom([nil]))
+        DescrCompat.union(Descr.binary(), Descr.atom([nil]))
 
       var = %VarInfo{
         version: 1,
@@ -201,9 +202,9 @@ defmodule ElixirSense.Core.TypePresentationNativeTest do
         # Build a descr for %{descr_key: integer(), opt_key: if_set(binary())}.
         # The structural type is nil (no shape), so everything comes from the descr.
         descr =
-          Descr.closed_map([
+          DescrCompat.closed_map([
             {:descr_key, Descr.integer()},
-            {:opt_key, Descr.if_set(Descr.binary())}
+            {:opt_key, {Descr.binary(), true}}
           ])
 
         var = %VarInfo{
@@ -233,7 +234,7 @@ defmodule ElixirSense.Core.TypePresentationNativeTest do
         structural_shape = {:map, [a: {:integer, 42}, b: :not_set], nil}
 
         descr =
-          Descr.closed_map([
+          DescrCompat.closed_map([
             {:a, Descr.integer()},
             {:b, Descr.binary()}
           ])
@@ -264,7 +265,7 @@ defmodule ElixirSense.Core.TypePresentationNativeTest do
           {:struct, [__struct__: {:atom, URI}, host: {:binary, "h"}], {:atom, URI}, nil}
 
         descr =
-          Descr.closed_map([
+          DescrCompat.closed_map([
             {:__struct__, Descr.atom([URI])},
             {:host, Descr.binary()},
             {:scheme, Descr.binary()}
