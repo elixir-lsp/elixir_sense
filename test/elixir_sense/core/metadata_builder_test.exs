@@ -165,10 +165,11 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
         """
         |> string_to_state
 
-      assert Map.has_key?(state.lines_to_env[3].versioned_vars, {:abc, nil})
+      rebound_version = if Version.match?(System.version(), ">= 1.21.0-dev"), do: 2, else: 1
+      assert state.lines_to_env[3].versioned_vars[{:abc, nil}] == rebound_version
 
       assert [
-               %VarInfo{name: :abc, version: 1, positions: [{2, 1}]}
+               %VarInfo{name: :abc, version: ^rebound_version, positions: [{2, 1}]}
              ] = state |> get_line_vars(3)
 
       assert [
@@ -183,11 +184,11 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
                  version: 0,
                  type: {:integer, 5}
                },
-               {:abc, 1} => %VarInfo{
+               {:abc, rebound_version} => %VarInfo{
                  name: :abc,
                  positions: [{2, 1}],
                  scope_id: 0,
-                 version: 1,
+                 version: rebound_version,
                  type: {:local_call, :foo, {2, 7}, []}
                }
              }
@@ -2248,16 +2249,16 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
       assert [
                %VarInfo{
                  name: :q,
+                 version: tuple_version,
                  type: {:tuple, 3, [{:atom, :a}, {:atom, :b}, {:atom, :c}]}
                },
-               %VarInfo{
-                 name: :q1,
-                 type: {:tuple_nth, {:variable, :q, 2}, 2}
-               }
+               %VarInfo{name: :q1, type: element_type}
              ] =
                state
                |> get_line_vars(8)
                |> Enum.filter(&(&1.name |> Atom.to_string() |> String.starts_with?("q")))
+
+      assert element_type == {:tuple_nth, {:variable, :q, tuple_version}, 2}
     end
 
     test "list destructuring" do
@@ -2344,23 +2345,19 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
                %VarInfo{name: :b, type: {:variable, :a, 0}}
              ] = state |> get_line_vars(5)
 
-      # Upstream 1.20 (commit 603602e67) bumps the version counter at each
-      # `for`, so var versions shift by 1 relative to 1.19.
-      if Version.match?(System.version(), ">= 1.20.0-dev") do
-        assert [
-                 %VarInfo{name: :a, type: {:for_expression, {:attribute, :myattribute}}},
-                 %VarInfo{name: :a1, type: {:attribute, :myattribute}},
-                 %VarInfo{name: :a2, type: {:for_expression, {:variable, :a1, 4}}},
-                 %VarInfo{name: :b, type: {:variable, :a, 3}}
-               ] = state |> get_line_vars(10)
-      else
-        assert [
-                 %VarInfo{name: :a, type: {:for_expression, {:attribute, :myattribute}}},
-                 %VarInfo{name: :a1, type: {:attribute, :myattribute}},
-                 %VarInfo{name: :a2, type: {:for_expression, {:variable, :a1, 3}}},
-                 %VarInfo{name: :b, type: {:variable, :a, 2}}
-               ] = state |> get_line_vars(10)
-      end
+      assert [
+               %VarInfo{
+                 name: :a,
+                 version: a_version,
+                 type: {:for_expression, {:attribute, :myattribute}}
+               },
+               %VarInfo{name: :a1, version: list_version, type: {:attribute, :myattribute}},
+               %VarInfo{name: :a2, type: element_type},
+               %VarInfo{name: :b, type: b_type}
+             ] = state |> get_line_vars(10)
+
+      assert element_type == {:for_expression, {:variable, :a1, list_version}}
+      assert b_type == {:variable, :a, a_version}
     end
 
     test "map destructuring" do
@@ -2570,18 +2567,12 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
                %VarInfo{type: {:atom, Atom}}
              ] = state |> get_line_vars(16)
 
-      # Version counter shifts on 1.20+ (extra bumps from case/fn/for, etc.).
-      if Version.match?(System.version(), ">= 1.20.0-dev") do
-        assert [
-                 %VarInfo{name: :other, type: {:variable, :var, 7}},
-                 %VarInfo{type: {:atom, Atom}}
-               ] = state |> get_line_vars(18)
-      else
-        assert [
-                 %VarInfo{name: :other, type: {:variable, :var, 5}},
-                 %VarInfo{type: {:atom, Atom}}
-               ] = state |> get_line_vars(18)
-      end
+      assert [
+               %VarInfo{name: :other, type: other_type},
+               %VarInfo{name: :var, version: var_version, type: {:atom, Atom}}
+             ] = state |> get_line_vars(18)
+
+      assert other_type == {:variable, :var, var_version}
     end
 
     test "call binding" do
@@ -2691,18 +2682,23 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
              ] = state |> get_line_vars(8)
 
       assert [
-               %VarInfo{type: {:map, [asd: {:integer, 5}, zxc: {:atom, String}], :closed}}
+               %VarInfo{
+                 version: map_version,
+                 type: {:map, [asd: {:integer, 5}, zxc: {:atom, String}], :closed}
+               }
              ] = state |> get_line_vars(10)
 
       assert [
                %VarInfo{
-                 type: {:map, [asd: {:integer, 2}, zxc: {:integer, 5}], {:variable, :var, 3}}
+                 type:
+                   {:map, [asd: {:integer, 2}, zxc: {:integer, 5}],
+                    {:variable, :var, ^map_version}}
                }
              ] =
                state |> get_line_vars(12) |> Enum.filter(&(&1.name == :qwe))
 
       assert [
-               %VarInfo{type: {:map, [{:asd, {:integer, 2}}], {:variable, :var, 3}}}
+               %VarInfo{type: {:map, [{:asd, {:integer, 2}}], {:variable, :var, ^map_version}}}
              ] = state |> get_line_vars(14) |> Enum.filter(&(&1.name == :qwe))
     end
 
@@ -2743,6 +2739,7 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
       assert [
                %VarInfo{
                  name: :asd,
+                 version: struct_version,
                  type: {:struct, [{:sub, {:atom, Atom}}], {:atom, Other}, {:variable, :a, 0}}
                }
              ] = state |> get_line_vars(11) |> Enum.filter(&(&1.name == :asd))
@@ -2750,13 +2747,14 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
       assert [
                %VarInfo{
                  name: :asd,
-                 type: {:map, [{:other, {:integer, 123}}], {:variable, :asd, 2}}
+                 version: map_version,
+                 type: {:map, [{:other, {:integer, 123}}], {:variable, :asd, ^struct_version}}
                }
              ] = state |> get_line_vars(13) |> Enum.filter(&(&1.name == :asd))
 
       assert [
-               %VarInfo{name: :x, type: {:variable, :asd, 3}},
-               %VarInfo{name: :z, type: {:variable, :asd, 3}}
+               %VarInfo{name: :x, type: {:variable, :asd, ^map_version}},
+               %VarInfo{name: :z, type: {:variable, :asd, ^map_version}}
              ] = state |> get_line_vars(15) |> Enum.filter(&(&1.name in [:x, :z]))
     end
 
@@ -11049,15 +11047,16 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
   test "all elixir modules" do
     elixir_sense_src_path =
       MetadataBuilder.module_info(:compile)[:source]
-      |> Path.join("../../../..")
+      |> Path.join("../../..")
       |> Path.expand()
       |> ls_r
 
     elixir_src_path =
       Enum.module_info(:compile)[:source]
-      |> Path.join("../../..")
+      |> Path.join("../../../*/lib")
       |> Path.expand()
-      |> ls_r
+      |> Path.wildcard()
+      |> Enum.flat_map(&ls_r/1)
 
     for path <- elixir_sense_src_path ++ elixir_src_path do
       case File.read!(path)

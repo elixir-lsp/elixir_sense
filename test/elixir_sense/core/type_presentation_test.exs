@@ -3,6 +3,7 @@ defmodule ElixirSense.Core.TypePresentationTest do
   # which would race with concurrently-running modules that read the flag.
   use ExUnit.Case, async: false
 
+  alias ElixirSense.Test.DescrCompat
   alias ElixirSense.Core.Binding
   alias ElixirSense.Core.State.VarInfo
   alias ElixirSense.Core.TypePresentation, as: TP
@@ -205,7 +206,7 @@ defmodule ElixirSense.Core.TypePresentationTest do
 
       # the descriptor is the broader, pre-narrowing `binary() | nil`
       descr =
-        Descr.union(Descr.binary(), Descr.atom([nil]))
+        DescrCompat.union(Descr.binary(), Descr.atom([nil]))
 
       x = %VarInfo{
         version: 1,
@@ -326,7 +327,7 @@ defmodule ElixirSense.Core.TypePresentationTest do
       env = %Binding{functions: __ENV__.functions, macros: __ENV__.macros, vars: [y]}
 
       descr =
-        Descr.union(Descr.binary(), Descr.atom([nil]))
+        DescrCompat.union(Descr.binary(), Descr.atom([nil]))
 
       x = %VarInfo{
         version: 1,

@@ -19,6 +19,7 @@ defmodule ElixirSense.Core.Compiler do
   # host version so ElixirSense's expansion stays in lock-step with the host
   # Elixir's `:elixir_expand` output across 1.16–1.20+.
   @stamp_version Version.match?(System.version(), ">= 1.20.0-dev")
+  @stamp_match_version Version.match?(System.version(), ">= 1.21.0-dev")
 
   # Stamps {:version, counter} on meta and bumps the counter — but only when
   # the host Elixir is 1.20+. On older hosts this is the identity so tests
@@ -171,6 +172,7 @@ defmodule ElixirSense.Core.Compiler do
     {e_right, sr, er} = expand(right, s, e)
     {e_left, sl, el} = __MODULE__.Clauses.match(&expand/3, left, sr, s, er)
 
+    {meta, sl} = if @stamp_match_version, do: stamp_version(meta, sl), else: {meta, sl}
     e_expr = {:=, meta, [e_left, e_right]}
 
     vars_with_inferred_types = TypeInference.find_typed_vars(e_expr, nil, el.context)
@@ -2284,6 +2286,12 @@ defmodule ElixirSense.Core.Compiler do
     {ast, state, _env} = expand(block, state, env)
     state = %{state | ex_unit_describe: nil}
     {{:__block__, [], [ast]}, state, env}
+  end
+
+  # Kernel and Kernel.SpecialForms use these substitutes to compile themselves.
+  defp expand_macro(meta, :elixir_bootstrap, fun, args, callback, state, env)
+       when fun in [:defmodule, :def, :defp, :defmacro, :defmacrop, :@] do
+    expand_macro(meta, Kernel, fun, args, callback, state, env)
   end
 
   defp expand_macro(meta, module, fun, args, callback, state, env) do

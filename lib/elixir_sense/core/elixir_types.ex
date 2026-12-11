@@ -274,14 +274,17 @@ defmodule ElixirSense.Core.ElixirTypes do
         expected_fun = of_match_expected_fun(value_ast, expected_descr, full_match, stack)
 
         # credo:disable-for-next-line Credo.Check.Refactor.Apply
-        apply(Module.Types.Pattern, :of_match, [
-          pattern_ast,
-          expected_fun,
-          full_match,
-          pattern_meta(pattern_ast),
-          stack,
-          context
-        ])
+        case apply(Module.Types.Pattern, :of_match, [
+               pattern_ast,
+               expected_fun,
+               full_match,
+               pattern_meta(pattern_ast),
+               stack,
+               context
+             ]) do
+          {type, _bound_versions, context} -> {type, context}
+          {type, context} -> {type, context}
+        end
 
       :v19 ->
         expected_fun = of_match_expected_fun(value_ast, expected_descr, full_match, stack)
@@ -347,9 +350,13 @@ defmodule ElixirSense.Core.ElixirTypes do
             context
           ])
 
-        {trees, _precise?, _no_prev, _previous, clause_ctx} = result_v20
+        case result_v20 do
+          {trees, _precise?, _errored?, _arg_types, _previous, clause_ctx} ->
+            {trees, clause_ctx, :trees}
 
-        {trees, clause_ctx, :trees}
+          {trees, _precise?, _no_prev, _previous, clause_ctx} ->
+            {trees, clause_ctx, :trees}
+        end
 
       :v19 ->
         # credo:disable-for-next-line Credo.Check.Refactor.Apply
@@ -942,7 +949,7 @@ defmodule ElixirSense.Core.ElixirTypes do
 
       refined_expected =
         case value_type do
-          {type_descr, _} -> Descr.intersection(expected_descr, type_descr)
+          {type_descr, _} -> descr_intersection(expected_descr, type_descr)
           _ -> expected_descr
         end
 
@@ -1504,11 +1511,42 @@ defmodule ElixirSense.Core.ElixirTypes do
   @doc "True when `descr` is exactly the unconstrained `dynamic()` descr."
   def descr_dynamic?(descr), do: descr == Descr.dynamic()
 
-  @doc "Delegates to `Module.Types.Descr.union/2`."
-  def descr_union(a, b), do: Descr.union(a, b)
+  # Elixir 1.21 renamed the descriptor operations and moved optionality from
+  # the descriptor to the containing map field.
+  if Code.ensure_loaded?(Descr) and function_exported?(Descr, :opt_union, 2) do
+    @doc "Returns the union of two compiler descriptors."
+    defdelegate descr_union(left, right), to: Descr, as: :opt_union
 
-  @doc "Delegates to `Module.Types.Descr.intersection/2`."
-  def descr_intersection(a, b), do: Descr.intersection(a, b)
+    @doc "Returns the intersection of two compiler descriptors."
+    defdelegate descr_intersection(left, right), to: Descr, as: :opt_intersection
+
+    defp descr_not_set, do: Descr.none()
+
+    defp map_pair({key, {_value, optional?}} = pair) when is_atom(key) and is_boolean(optional?),
+      do: pair
+
+    defp map_pair({key, value}) when is_atom(key), do: {key, {value, false}}
+    defp map_pair(pair), do: pair
+  else
+    @doc "Returns the union of two compiler descriptors."
+    defdelegate descr_union(left, right), to: Descr, as: :union
+
+    @doc "Returns the intersection of two compiler descriptors."
+    defdelegate descr_intersection(left, right), to: Descr, as: :intersection
+
+    defp descr_not_set, do: Descr.not_set()
+
+    defp map_pair({key, {value, true}}) when is_atom(key), do: {key, Descr.if_set(value)}
+    defp map_pair({key, {value, false}}) when is_atom(key), do: {key, value}
+    defp map_pair(pair), do: pair
+  end
+
+  # Atom fields can carry an explicit optional flag. Domain keys are implicitly optional.
+  @doc false
+  def descr_closed_map(pairs), do: Descr.closed_map(Enum.map(pairs, &map_pair/1))
+
+  @doc false
+  def descr_open_map(pairs), do: Descr.open_map(Enum.map(pairs, &map_pair/1))
 
   @doc "Delegates to `Module.Types.Descr.empty?/1`."
   def descr_empty?(descr), do: Descr.empty?(descr)
@@ -2073,10 +2111,10 @@ defmodule ElixirSense.Core.ElixirTypes do
   defp coerce_static_descr(:non_struct_map), do: Descr.open_map()
   defp coerce_static_descr(:empty_map), do: Descr.empty_map()
   defp coerce_static_descr(:empty_list), do: Descr.empty_list()
-  defp coerce_static_descr(:not_set), do: Descr.not_set()
+  defp coerce_static_descr(:not_set), do: descr_not_set()
 
   defp coerce_static_descr(:number),
-    do: Descr.union(Descr.integer(), Descr.float())
+    do: descr_union(Descr.integer(), Descr.float())
 
   defp coerce_static_descr({:integer, _}), do: Descr.integer()
   defp coerce_static_descr({:float, _}), do: Descr.float()
@@ -2159,13 +2197,13 @@ defmodule ElixirSense.Core.ElixirTypes do
   defp coerce_static_descr({:union, types}) when is_list(types) do
     types
     |> Enum.map(&coerce_var_type/1)
-    |> Enum.reduce(Descr.none(), &Descr.union/2)
+    |> Enum.reduce(Descr.none(), &descr_union/2)
   end
 
   defp coerce_static_descr({:intersection, types}) when is_list(types) do
     types
     |> Enum.map(&coerce_var_type/1)
-    |> Enum.reduce(Descr.term(), &Descr.intersection/2)
+    |> Enum.reduce(Descr.term(), &descr_intersection/2)
   end
 
   # A bare {:optional, _} outside a map-field position has no descr equivalent
@@ -2199,18 +2237,15 @@ defmodule ElixirSense.Core.ElixirTypes do
       extra_pairs ++ for({k, v} when is_atom(k) <- fields, do: {k, coerce_field_value(v)})
 
     if Keyword.get(opts, :closed, false) do
-      Descr.closed_map(atom_pairs)
+      descr_closed_map(atom_pairs)
     else
-      Descr.open_map(atom_pairs)
+      descr_open_map(atom_pairs)
     end
   end
 
-  # Map-field values preserve optionality: an {:optional, inner} shape coerces to
-  # if_set(inner) so maps lacking the key stay included. Apply `if_set/1` to the
-  # *static* inner descr: on 1.18 `if_set(dynamic(t))` silently drops the optional
-  # marker. The map as a whole is already dynamic()-wrapped, so the per-field value
-  # only needs the static type under `if_set`.
-  defp coerce_field_value({:optional, inner}), do: Descr.if_set(coerce_static_descr(inner))
+  # Older Descr implementations drop the optional marker on gradual values.
+  defp coerce_field_value({:optional, inner}), do: {coerce_static_descr(inner), true}
+  defp coerce_field_value(:not_set), do: {Descr.none(), true}
   defp coerce_field_value(v), do: coerce_var_type(v)
 
   # Build a struct descriptor. When the module is loaded, expand the FULL
@@ -2231,10 +2266,10 @@ defmodule ElixirSense.Core.ElixirTypes do
             {key, Map.get(known, key, Descr.dynamic())}
           end
 
-        Descr.closed_map([struct_pair | full_pairs])
+        descr_closed_map([struct_pair | full_pairs])
 
       :error ->
-        Descr.open_map([struct_pair | known_pairs])
+        descr_open_map([struct_pair | known_pairs])
     end
   end
 
@@ -2479,7 +2514,7 @@ defmodule ElixirSense.Core.ElixirTypes do
     |> Enum.map(fn tuple ->
       tuple
       |> Tuple.to_list()
-      |> Enum.reduce(&Descr.union/2)
+      |> Enum.reduce(&descr_union/2)
     end)
   end
 
@@ -2972,7 +3007,7 @@ defmodule ElixirSense.Core.ElixirTypes do
       # credo:disable-for-next-line Credo.Check.Refactor.Apply
       apply(Module.Types.Descr, :disjoint?, [left, right])
     else
-      Descr.empty?(Descr.intersection(left, right))
+      Descr.empty?(descr_intersection(left, right))
     end
   end
 
@@ -3003,7 +3038,7 @@ defmodule ElixirSense.Core.ElixirTypes do
         return_type ->
           try do
             combined =
-              if acc == nil, do: return_type, else: Descr.union(acc, return_type)
+              if acc == nil, do: return_type, else: descr_union(acc, return_type)
 
             {:cont, combined}
           rescue

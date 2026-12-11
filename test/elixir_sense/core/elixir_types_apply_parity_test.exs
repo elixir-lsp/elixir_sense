@@ -1,6 +1,7 @@
 defmodule ElixirSense.Core.ElixirTypesApplyParityTest do
   use ExUnit.Case, async: false
 
+  alias ElixirSense.Test.DescrCompat
   alias ElixirSense.Core.ElixirTypes
   alias ElixirSense.Core.ExCkReader
 
@@ -160,7 +161,11 @@ defmodule ElixirSense.Core.ElixirTypesApplyParityTest do
 
       assert {:ok, descr} = ElixirTypes.apply_signature(sig, [nil])
       assert Descr.gradual?(descr)
-      assert Descr.equal?(descr, Descr.dynamic(Descr.union(Descr.integer(), Descr.atom([:int]))))
+
+      assert Descr.equal?(
+               descr,
+               Descr.dynamic(DescrCompat.union(Descr.integer(), Descr.atom([:int])))
+             )
     end
 
     test "scenario 6: union arg selects multiple clauses" do
@@ -177,9 +182,13 @@ defmodule ElixirSense.Core.ElixirTypesApplyParityTest do
 
       sig = Map.fetch!(sigs, {:classify, 1})
 
-      union_arg = Descr.union(Descr.atom([:a]), Descr.integer())
+      union_arg = DescrCompat.union(Descr.atom([:a]), Descr.integer())
       assert {:ok, descr} = ElixirTypes.apply_signature(sig, [union_arg])
-      assert Descr.equal?(descr, Descr.dynamic(Descr.union(Descr.integer(), Descr.atom([:int]))))
+
+      assert Descr.equal?(
+               descr,
+               Descr.dynamic(DescrCompat.union(Descr.integer(), Descr.atom([:int])))
+             )
     end
 
     test "scenario 7: map / struct args" do
@@ -193,7 +202,7 @@ defmodule ElixirSense.Core.ElixirTypesApplyParityTest do
         end
         """)
 
-      arg = Descr.closed_map(k: Descr.integer())
+      arg = DescrCompat.closed_map(k: Descr.integer())
       assert Descr.equal?(applied(sigs, {:mapfun, 1}, [arg]), recorded_return(sigs, :use_map))
     end
 

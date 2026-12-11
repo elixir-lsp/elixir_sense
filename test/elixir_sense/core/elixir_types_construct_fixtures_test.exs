@@ -525,7 +525,7 @@ defmodule ElixirSense.Core.ElixirTypesConstructFixturesTest do
 
       expected =
         Descr.dynamic(
-          Descr.union(
+          DescrCompat.union(
             Descr.atom([:timeout]),
             Descr.tuple([Descr.atom([:got]), Descr.term()])
           )

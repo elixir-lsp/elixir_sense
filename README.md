@@ -8,11 +8,11 @@ ElixirSense supports the five most recent Elixir versions, paired with the lates
 
 | Elixir | Erlang/OTP |
 | ------ | ---------- |
-| 1.16   | 26         |
 | 1.17   | 27         |
 | 1.18   | 27         |
 | 1.19   | 27, 28     |
 | 1.20   | 27, 28, 29 |
+| 1.21   | 27, 28, 29 |
 
 Other OTP versions inside each Elixir's supported range will likely work but aren't tested.
 

@@ -1,6 +1,7 @@
 defmodule ElixirSense.Core.TypeHintsTest do
   use ExUnit.Case, async: false
 
+  alias ElixirSense.Test.DescrCompat
   alias ElixirSense.Core.Binding
   alias ElixirSense.Core.ElixirTypes
   alias ElixirSense.Core.ExCkReader
@@ -165,7 +166,7 @@ defmodule ElixirSense.Core.TypeHintsTest do
     test "native-descr var (render said :native) → :native_inferred" do
       if ElixirTypes.available?() do
         descr =
-          Descr.union(Descr.binary(), Descr.atom([nil]))
+          DescrCompat.union(Descr.binary(), Descr.atom([nil]))
 
         code = """
         defmodule M do
