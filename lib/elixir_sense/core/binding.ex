@@ -2377,19 +2377,41 @@ defmodule ElixirSense.Core.Binding do
 
   defp extract_type({:when, _, [{:"::", _, [_, type]}, type_params]}) do
     # substitute type params
-    res =
-      Macro.prewalk(type, fn
-        {atom, _, nil} = var ->
-          Keyword.get(type_params, atom, var)
-
-        other ->
-          other
-      end)
-
-    {:ok, res}
+    {:ok, substitute_type_params(type, type_params, [])}
   end
 
   defp extract_type(_), do: :error
+
+  # A type param may refer to other params, or to itself (a recursive
+  # constraint such as `when tree: {:leaf, integer} | {:node, tree, tree}`).
+  # Each param is unfolded at most once along a path, the recursive reference
+  # is left as a plain variable, so the substitution always terminates.
+  defp substitute_type_params({atom, _, nil} = var, type_params, seen) when is_atom(atom) do
+    if atom in seen do
+      var
+    else
+      case Keyword.fetch(type_params, atom) do
+        {:ok, definition} -> substitute_type_params(definition, type_params, [atom | seen])
+        :error -> var
+      end
+    end
+  end
+
+  defp substitute_type_params({form, meta, args}, type_params, seen) when is_list(args) do
+    {substitute_type_params(form, type_params, seen), meta,
+     substitute_type_params(args, type_params, seen)}
+  end
+
+  defp substitute_type_params({left, right}, type_params, seen) do
+    {substitute_type_params(left, type_params, seen),
+     substitute_type_params(right, type_params, seen)}
+  end
+
+  defp substitute_type_params(list, type_params, seen) when is_list(list) do
+    Enum.map(list, &substitute_type_params(&1, type_params, seen))
+  end
+
+  defp substitute_type_params(other, _type_params, _seen), do: other
 
   defp get_return_from_metadata(
          env,

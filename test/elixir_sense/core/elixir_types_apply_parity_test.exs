@@ -262,4 +262,95 @@ defmodule ElixirSense.Core.ElixirTypesApplyParityTest do
              )
     end
   end
+
+  describe "apply_signature/2 strong signatures with several clauses" do
+    alias Module.Types.Descr
+
+    # the compiler checks the arguments against the combined domain, then
+    # selects every clause that overlaps them (Apply.apply_strong/4)
+    setup do
+      sig =
+        {:strong, nil,
+         [
+           {[Descr.integer()], Descr.atom([:int])},
+           {[Descr.float()], Descr.atom([:float])}
+         ]}
+
+      %{sig: sig}
+    end
+
+    test "an argument spanning two clauses selects both", %{sig: sig} do
+      number = DescrCompat.union(Descr.integer(), Descr.float())
+      assert {:ok, return} = ElixirTypes.apply_signature(sig, [number])
+      assert Descr.equal?(return, Descr.atom([:int, :float]))
+    end
+
+    test "an argument inside one clause selects only it", %{sig: sig} do
+      assert {:ok, return} = ElixirTypes.apply_signature(sig, [Descr.float()])
+      assert Descr.equal?(return, Descr.atom([:float]))
+    end
+
+    test "an argument partly outside the domain is an error", %{sig: sig} do
+      wider = DescrCompat.union(Descr.integer(), Descr.binary())
+      assert ElixirTypes.apply_signature(sig, [wider]) == :error
+      assert ElixirTypes.apply_signature(sig, [Descr.binary()]) == :error
+    end
+
+    test "an explicit domain narrower than the clauses is honoured" do
+      sig =
+        {:strong, [Descr.integer()],
+         [
+           {[Descr.integer()], Descr.atom([:int])},
+           {[Descr.float()], Descr.atom([:float])}
+         ]}
+
+      assert ElixirTypes.apply_signature(sig, [Descr.float()]) == :error
+    end
+
+    test "a gradual argument wraps the union of every clause", %{sig: sig} do
+      assert {:ok, return} = ElixirTypes.apply_signature(sig, [Descr.dynamic()])
+      assert Descr.equal?(return, Descr.dynamic(Descr.atom([:int, :float])))
+    end
+  end
+
+  # Elixir 1.21 added recursive types, represented as lazy nodes
+  if function_exported?(Module.Types.Descr, :recursive, 1) do
+    describe "recursive descriptors" do
+      alias Module.Types.Descr
+
+      setup do
+        %{t: tree} =
+          Descr.recursive(%{
+            t: fn recur ->
+              ElixirTypes.descr_union(
+                Descr.atom([:leaf]),
+                Descr.tuple([Descr.atom([:branch]), recur.(:t)])
+              )
+            end
+          })
+
+        %{tree: tree}
+      end
+
+      test "coercion keeps the descriptor", %{tree: tree} do
+        assert ElixirTypes.coerce_var_type_public(tree) == tree
+        refute ElixirTypes.descr_dynamic?(ElixirTypes.coerce_var_type_public(tree))
+      end
+
+      test "renders natively and has no structural shape", %{tree: tree} do
+        var = %ElixirSense.Core.State.VarInfo{name: :tree, elixir_types_descr: tree}
+
+        assert ElixirSense.Core.TypePresentation.render_var(%ElixirSense.Core.Binding{}, var) ==
+                 {:ok, "recur(t1, :leaf or {:branch, t1})"}
+
+        assert ElixirTypes.to_shape(tree) == nil
+      end
+
+      test "is usable as an argument when applying a signature", %{tree: tree} do
+        sig = {:infer, nil, [{[Descr.term()], Descr.atom([:ok])}]}
+        assert {:ok, return} = ElixirTypes.apply_signature(sig, [tree])
+        assert Descr.equal?(return, Descr.dynamic(Descr.atom([:ok])))
+      end
+    end
+  end
 end

@@ -577,6 +577,9 @@ defmodule ElixirSense.Core.ElixirTypes do
       is_tuple(ast) and tuple_size(ast) not in [2, 3] ->
         :error
 
+      not native_typeable_body?(ast) ->
+        :error
+
       true ->
         # Public expression typing requires the expected-type API (1.19+); on
         # 1.18 callers fall back to the custom engine.
@@ -585,8 +588,13 @@ defmodule ElixirSense.Core.ElixirTypes do
             stack = init_stack(module, function, file, mode, local_sigs_map, metadata)
             # Module.Types requires every var to carry a :version; stamp any
             # unversioned vars so native typing doesn't raise.
-            ast = ensure_body_var_versions(ast)
-            auto_vars = variables_from_ast(ast)
+            ast =
+              ast
+              |> ensure_body_var_versions()
+              |> ensure_match_versions()
+              |> replace_module_attributes()
+
+            auto_vars = ast |> variables_from_ast() |> drop_bound(ast)
             effective_vars = merge_variables(variables, auto_vars)
             context = init_context(effective_vars)
 
@@ -798,7 +806,10 @@ defmodule ElixirSense.Core.ElixirTypes do
           {pattern_ast, value_ast, full_match} =
             normalize_match(
               pattern_ast |> ensure_body_var_versions() |> replace_module_attributes(),
-              match_ast |> ensure_body_var_versions() |> replace_module_attributes()
+              match_ast
+              |> ensure_body_var_versions()
+              |> ensure_match_versions()
+              |> replace_module_attributes()
             )
 
           # 1.20 dropped `stack.refine_vars`; Pattern.of_match/6 now refines every
@@ -814,7 +825,7 @@ defmodule ElixirSense.Core.ElixirTypes do
           # Only real match patterns can be typed by `Pattern.of_match`. Quoted/
           # macro code can carry non-pattern AST (calls, typespec operators) on
           # which native `of_pattern` raises; skip native typing for those.
-          if native_typeable_pattern?(pattern_ast) do
+          if native_typeable_pattern?(pattern_ast) and native_typeable_body?(value_ast) do
             do_native_match(
               pattern_ast,
               value_ast,
@@ -924,9 +935,64 @@ defmodule ElixirSense.Core.ElixirTypes do
   defp guard_node_ok?({{:., _, _}, _, _}), do: false
 
   # typespec operators are never valid in a real guard either.
-  defp guard_node_ok?({form, _meta, args}) when is_list(args) and form in [:"::", :|], do: false
+  # A guard as the compiler sees it has no local calls left: Kernel guards are
+  # rewritten to `:erlang` remotes. A local call with arguments other than a
+  # data constructor is an unexpanded macro (quoted code, a guard the metadata
+  # expander could not resolve) that `of_guard` has no clause for.
+  defp guard_node_ok?({form, _meta, args}) when is_atom(form) and is_list(args),
+    do: form in [:., :{}, :%{}, :%, :<<>>, :|, :__block__, :__aliases__, :^]
 
   defp guard_node_ok?(_node), do: true
+
+  # True if every pattern and guard nested in an expression (the left side of
+  # a match or generator, the head of a `case`/`fn`/`receive`/`try`/`with`
+  # clause) is something native typing has a clause for. Quoted code and
+  # unexpanded macros (records in patterns, user guards) are not, native
+  # typing raises a FunctionClauseError on them.
+  defp native_typeable_body?({:=, _, [left, right]}),
+    do: native_typeable_head?(left) and native_typeable_body?(right)
+
+  defp native_typeable_body?({:<-, _, [left, right]}),
+    do: native_typeable_head?(left) and native_typeable_body?(right)
+
+  defp native_typeable_body?({:cond, _, [[do: clauses]]}) when is_list(clauses) do
+    Enum.all?(clauses, fn
+      {:->, _, [head, body]} -> native_typeable_body?(head) and native_typeable_body?(body)
+      other -> native_typeable_body?(other)
+    end)
+  end
+
+  defp native_typeable_body?({:receive, meta, [blocks]}) when is_list(blocks) do
+    case Keyword.pop(blocks, :after) do
+      {[{:->, _, [timeout, body]}], rest} when is_list(rest) ->
+        native_typeable_body?(timeout) and native_typeable_body?(body) and
+          (rest == [] or native_typeable_body?({:receive, meta, [rest]}))
+
+      _ ->
+        Enum.all?(blocks, &native_typeable_body?/1)
+    end
+  end
+
+  defp native_typeable_body?({:->, _, [head, body]}),
+    do: Enum.all?(List.wrap(head), &native_typeable_head?/1) and native_typeable_body?(body)
+
+  defp native_typeable_body?({form, _, args}) when is_list(args),
+    do: native_typeable_body?(form) and native_typeable_body?(args)
+
+  defp native_typeable_body?({left, right}),
+    do: native_typeable_body?(left) and native_typeable_body?(right)
+
+  defp native_typeable_body?(list) when is_list(list),
+    do: Enum.all?(list, &native_typeable_body?/1)
+
+  defp native_typeable_body?(_other), do: true
+
+  defp native_typeable_head?({:when, _, [_ | _] = args}) do
+    {patterns, [guard]} = Enum.split(args, -1)
+    Enum.all?(patterns, &native_typeable_pattern?/1) and native_typeable_guard?(guard)
+  end
+
+  defp native_typeable_head?(pattern), do: native_typeable_pattern?(pattern)
 
   # Native-typeable only when every arg pattern AND every guard is native-typeable.
   # Guards are a list (one entry per `when` branch); `nil`/`[]` means no guard.
@@ -2072,11 +2138,20 @@ defmodule ElixirSense.Core.ElixirTypes do
   # `nil`/`:open` stay open.
   def coerce_var_type_public(type_like), do: coerce_var_type(type_like)
 
+  # Elixir 1.21 represents a recursive type as a lazy node, `{id, equations,
+  # generator}`, not a map. It is a descriptor like any other and must reach
+  # native typing and rendering unchanged. It has no structural shape.
+  defguardp is_recursive_node(descr)
+            when is_tuple(descr) and tuple_size(descr) == 3 and
+                   is_reference(elem(descr, 0)) and is_map(elem(descr, 1)) and
+                   is_function(elem(descr, 2), 1)
+
   # Binding shapes are best-effort; seeding them as *static* descrs would collapse
   # intersections/matches to none() and filter out valid clauses. The compiler
   # wraps inferred values in `dynamic/1`; mirror that by dynamic-wrapping every
   # coerced shape. Already-built descrs pass through as-is.
   defp coerce_var_type(%{} = descr), do: descr
+  defp coerce_var_type(descr) when is_recursive_node(descr), do: descr
   defp coerce_var_type(:dynamic), do: Descr.dynamic()
   defp coerce_var_type(:term), do: Descr.term()
   defp coerce_var_type(nil), do: Descr.dynamic()
@@ -2087,6 +2162,7 @@ defmodule ElixirSense.Core.ElixirTypes do
   # coerce_var_type/1 — never call this directly for a seed value. nil (unknown)
   # stays gradual so clause selection treats it as matching all.
   defp coerce_static_descr(%{} = descr), do: descr
+  defp coerce_static_descr(descr) when is_recursive_node(descr), do: descr
   defp coerce_static_descr(:dynamic), do: Descr.dynamic()
   defp coerce_static_descr(nil), do: Descr.dynamic()
   defp coerce_static_descr(:term), do: Descr.term()
@@ -2347,6 +2423,85 @@ defmodule ElixirSense.Core.ElixirTypes do
     end
   end
 
+  # Versions the AST binds itself: variables in the pattern of a match, a
+  # clause head or a generator. Native typing declares those when it reaches
+  # the pattern. Seeding them up front as `dynamic()` turns the declaration
+  # into a refinement of an existing variable, which loses precision (and, on
+  # Elixir 1.21, the link between a variable and the expression assigned to it).
+  defp bound_versions(ast, acc \\ MapSet.new())
+
+  defp bound_versions({:=, _, [left, right]}, acc),
+    do: bound_versions(right, pattern_versions(left, acc))
+
+  defp bound_versions({:<-, _, [left, right]}, acc),
+    do: bound_versions(right, pattern_versions(left, acc))
+
+  # `cond` heads and the `after` timeout of `receive` are expressions
+  defp bound_versions({:cond, _, [[do: clauses]]}, acc) when is_list(clauses) do
+    Enum.reduce(clauses, acc, fn
+      {:->, _, [head, body]}, acc -> bound_versions(body, bound_versions(head, acc))
+      other, acc -> bound_versions(other, acc)
+    end)
+  end
+
+  defp bound_versions({:receive, meta, [blocks]}, acc) when is_list(blocks) do
+    case Keyword.pop(blocks, :after) do
+      {[{:->, _, [timeout, body]}], blocks} when is_list(blocks) ->
+        acc = bound_versions(body, bound_versions(timeout, acc))
+        if blocks == [], do: acc, else: bound_versions({:receive, meta, [blocks]}, acc)
+
+      _ ->
+        Enum.reduce(blocks, acc, &bound_versions/2)
+    end
+  end
+
+  defp bound_versions({:->, _, [head, body]}, acc),
+    do: bound_versions(body, pattern_versions(head, acc))
+
+  defp bound_versions({form, _, args}, acc) when is_list(args),
+    do: bound_versions(args, bound_versions(form, acc))
+
+  defp bound_versions({left, right}, acc), do: bound_versions(right, bound_versions(left, acc))
+
+  defp bound_versions(list, acc) when is_list(list),
+    do: Enum.reduce(list, acc, &bound_versions/2)
+
+  defp bound_versions(_other, acc), do: acc
+
+  # pinned variables and the size/unit specs of a binary segment are reads
+  defp pattern_versions({:^, _, [_]}, acc), do: acc
+  defp pattern_versions({:"::", _, [left, _spec]}, acc), do: pattern_versions(left, acc)
+
+  # `pattern, pattern when guard`: the guard only reads
+  defp pattern_versions({:when, _, [_ | _] = args}, acc),
+    do: pattern_versions(Enum.drop(args, -1), acc)
+
+  defp pattern_versions({name, meta, context}, acc)
+       when is_atom(name) and is_list(meta) and is_atom(context) do
+    case Keyword.fetch(meta, :version) do
+      # a synthetic version was stamped by us, nothing declares it
+      {:ok, version} when is_integer(version) ->
+        if synthetic_version?(version), do: acc, else: MapSet.put(acc, {name, version})
+
+      _ ->
+        acc
+    end
+  end
+
+  defp pattern_versions({form, _, args}, acc) when is_list(args),
+    do: pattern_versions(args, pattern_versions(form, acc))
+
+  defp pattern_versions({left, right}, acc),
+    do: pattern_versions(right, pattern_versions(left, acc))
+
+  defp pattern_versions(list, acc) when is_list(list),
+    do: Enum.reduce(list, acc, &pattern_versions/2)
+
+  defp pattern_versions(_other, acc), do: acc
+
+  defp drop_bound(vars, ast) when is_map(vars),
+    do: Map.drop(vars, MapSet.to_list(bound_versions(ast)))
+
   defp valid_variable_name?(name) when is_atom(name),
     do: name not in [:__MODULE__, :__DIR__, :__ENV__, :__CALLER__, :__STACKTRACE__, :_]
 
@@ -2467,8 +2622,8 @@ defmodule ElixirSense.Core.ElixirTypes do
   end
 
   defp clause_native_typeable?(clause) do
-    %{args: args, guards: guards} = normalise_clause(clause)
-    native_typeable_clause?(args, guards)
+    %{args: args, guards: guards, body: body} = normalise_clause(clause)
+    native_typeable_clause?(args, guards) and native_typeable_body?(body)
   end
 
   defp reduce_local_clauses(stack, context, clauses, expected, fun_arity) do
@@ -2479,8 +2634,15 @@ defmodule ElixirSense.Core.ElixirTypes do
       # Seed every variable referenced in the clause as `:dynamic`. We type the
       # body in isolation, so a body var referencing an earlier binding would
       # otherwise crash native `refine_body_var` on a not-yet-present version.
+      # Variables the clause binds itself (its parameters and the matches in
+      # its body) are left for native typing to declare.
+      bound = MapSet.to_list(bound_versions(body, pattern_versions(args, MapSet.new())))
+
       seeded_context =
-        init_context(collect_versioned_vars([args, guards || [], body])) || context
+        [args, guards || [], body]
+        |> collect_versioned_vars()
+        |> Map.drop(bound)
+        |> init_context() || context
 
       try do
         # `head_kind` is :trees (1.19/1.20, needs of_domain) or :types (1.18).
@@ -2537,6 +2699,8 @@ defmodule ElixirSense.Core.ElixirTypes do
   @synthetic_version_base 1_000_000
   @attr_placeholder_version_base 2_000_000
   @underscore_version_base @synthetic_version_base
+  # stamped by `ensure_match_versions/1` onto `=` nodes, never a variable version
+  @match_version_base 3_000_000
 
   # True for any variable version we synthesized (underscore/unversioned stamps
   # and attr placeholders). Such versions must never leak into VarInfo-keyed
@@ -2609,6 +2773,28 @@ defmodule ElixirSense.Core.ElixirTypes do
 
         node, acc ->
           {node, acc}
+      end)
+
+    ast
+  end
+
+  # Elixir 1.21 tracks assignments by a `:version` on the `=` node and raises
+  # when it is missing. The expander only stamps matches in expression position,
+  # so a pattern typed as an expression (nested `=` in a clause head) carries
+  # none. Stamp the missing ones, inner matches first so that an outer match
+  # gets a greater version than everything it uses, as the compiler does.
+  defp ensure_match_versions(ast) do
+    {ast, _counter} =
+      Macro.postwalk(ast, @match_version_base, fn
+        {:=, meta, [_left, _right] = args} = node, counter when is_list(meta) ->
+          if Keyword.has_key?(meta, :version) do
+            {node, counter}
+          else
+            {{:=, Keyword.put(meta, :version, counter), args}, counter + 1}
+          end
+
+        node, counter ->
+          {node, counter}
       end)
 
     ast
@@ -2778,7 +2964,7 @@ defmodule ElixirSense.Core.ElixirTypes do
   @spec apply_signature(term(), [term()] | nil) :: {:ok, term()} | :error
   def apply_signature(sig, arg_shapes \\ nil)
 
-  def apply_signature({sig_kind, _domain, clauses}, arg_shapes)
+  def apply_signature({sig_kind, domain, clauses}, arg_shapes)
       when sig_kind in [:infer, :strong] and is_list(clauses) do
     arg_descrs = coerce_arg_shapes(arg_shapes)
     # `apply_infer` (apply.ex:1827) ALWAYS dynamic()-wraps; only `apply_strong`
@@ -2796,7 +2982,7 @@ defmodule ElixirSense.Core.ElixirTypes do
         apply_infer_mirror(clauses, arg_descrs)
 
       sig_kind == :strong ->
-        apply_strong_mirror(clauses, arg_descrs, gradual_args?)
+        apply_strong_mirror(domain, clauses, arg_descrs, gradual_args?)
     end
   end
 
@@ -2890,16 +3076,49 @@ defmodule ElixirSense.Core.ElixirTypes do
     end
   end
 
-  # Mirror apply.ex:1831-1848 `apply_strong/4`: each actual arg must be compatible
-  # with the clause's expected domain (the clause's argument tuple). No compatible
-  # clause ⇒ :error. Returns route through `return/3` (apply.ex:1834,1844),
-  # wrapped only when an arg is gradual, unlike apply_infer which always wraps.
-  defp apply_strong_mirror(clauses, arg_descrs, gradual_args?) do
+  # Mirror `Apply.apply_strong/4`. A single clause is its own domain: the
+  # arguments must be compatible with it. With several clauses the arguments
+  # are checked against the combined domain (so `integer() or float()` is
+  # accepted by an integer clause plus a float clause), then every clause that
+  # is not disjoint with the arguments contributes its return. Returns route
+  # through `return/3`, wrapped only when an arg is gradual.
+  defp apply_strong_mirror(_domain, [clause], arg_descrs, gradual_args?) do
     apply_mirror(
-      clauses,
+      [clause],
       &args_compatible?(clause_arg_types(&1), arg_descrs),
       &maybe_wrap_dynamic(&1, gradual_args?)
     )
+  end
+
+  defp apply_strong_mirror(domain, clauses, arg_descrs, gradual_args?) do
+    if args_compatible?(strong_domain(domain, clauses, length(arg_descrs)), arg_descrs) do
+      apply_mirror(
+        clauses,
+        &args_not_disjoint?(clause_arg_types(&1), arg_descrs),
+        &maybe_wrap_dynamic(&1, gradual_args?)
+      )
+    else
+      :error
+    end
+  end
+
+  # The signature's domain, or the per-position union of the clause arguments
+  # when the signature carries none. `nil` (unknown) accepts any arguments.
+  defp strong_domain(domain, _clauses, arity) when is_list(domain) and length(domain) == arity,
+    do: domain
+
+  defp strong_domain(_domain, clauses, arity) do
+    args = Enum.map(clauses, &clause_arg_types/1)
+
+    if Enum.all?(args, &(is_list(&1) and length(&1) == arity)) do
+      args
+      |> Enum.zip()
+      |> Enum.map(&(&1 |> Tuple.to_list() |> Enum.reduce(fn a, b -> descr_union(a, b) end)))
+    else
+      nil
+    end
+  rescue
+    _ -> nil
   end
 
   # Mirror `Apply.return/3` (apply.ex:1732-1741): wrap the matched return in
