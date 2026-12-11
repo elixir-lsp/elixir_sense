@@ -38,7 +38,7 @@ defmodule ElixirSense.MixProject do
 
   defp deps do
     [
-      {:toxic2, github: "lukaszsamson/toxic2", ref: "44e79594aacca6deacb24122bfc99eae4942dbb2"},
+      {:toxic2, github: "lukaszsamson/toxic2", ref: "f5d1e6d3c7c7d35dec149cf2e64ffce7b6e703e3"},
       {:credo, "~> 1.7", only: [:dev], runtime: false},
       {:dialyxir, "~> 1.0", only: [:dev], runtime: false},
       {:ex_doc, "~> 0.18", only: [:dev], runtime: false},

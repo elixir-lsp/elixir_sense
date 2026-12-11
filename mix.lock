@@ -13,5 +13,5 @@
   "nimble_parsec": {:hex, :nimble_parsec, "1.4.2", "8efba0122db06df95bfaa78f791344a89352ba04baedd3849593bfce4d0dc1c6", [:mix], [], "hexpm", "4b21398942dda052b403bbe1da991ccd03a053668d147d53fb8c4e0efe09c973"},
   "spec_lint": {:hex, :spec_lint, "0.1.1", "e40649140dc96a32a2d4a7b98e8fbd3035d138b87154a35716f2cca76955cdae", [:mix], [], "hexpm", "67d7cc8d2e2cb29595518ee042b470a71de619ca250440e526c7987e06adeada"},
   "stream_data": {:hex, :stream_data, "1.4.0", "026f929db613aabea6208012ae9b8970d3fd5f88b3bdf26831bc536f98c42036", [:mix], [], "hexpm", "2b0ee3a340dcce1c8cf6302a763ee757d1e01c54d6e16d9069062509d68b1dc9"},
-  "toxic2": {:git, "https://github.com/lukaszsamson/toxic2.git", "44e79594aacca6deacb24122bfc99eae4942dbb2", [ref: "44e79594aacca6deacb24122bfc99eae4942dbb2"]},
+  "toxic2": {:git, "https://github.com/lukaszsamson/toxic2.git", "f5d1e6d3c7c7d35dec149cf2e64ffce7b6e703e3", [ref: "f5d1e6d3c7c7d35dec149cf2e64ffce7b6e703e3"]},
 }
