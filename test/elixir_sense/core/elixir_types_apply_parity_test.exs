@@ -60,6 +60,52 @@ defmodule ElixirSense.Core.ElixirTypesApplyParityTest do
     descr
   end
 
+  if Version.match?(System.version(), ">= 1.21.0-dev") do
+    test "local clause grouping and assignment refinements agree with 1.21 ExCk" do
+      source = """
+      defmodule ClauseGroupingParity do
+        def choose(x) do
+          check = is_integer(x)
+          value = if check, do: x, else: :no
+          value
+        end
+        def partial(:a), do: raise("bad")
+        def partial(:b), do: :yes
+        def all_fail(:a), do: raise("bad")
+        def all_fail(:b), do: raise("also bad")
+        def tag(1), do: :a
+        def tag(2), do: :b
+        def flag(:a), do: 1
+        def flag(:b), do: 2
+        def both(:x, :a), do: 1
+        def both(:y, :b), do: 2
+        def fallback(:a), do: :yes
+        def fallback(_), do: :no
+      end
+      """
+
+      metadata = ElixirSense.Core.Parser.parse_string(source, true, true, {5, 5})
+      signatures = compile_and_read_sigs(source)
+
+      for {{fun, arity}, expected} <- signatures do
+        info = Map.fetch!(metadata.mods_funs_to_positions, {ClauseGroupingParity, fun, arity})
+        assert info.elixir_types_sig_source == :inferred
+        assert info.elixir_types_sig == expected
+      end
+
+      {:infer, nil, [{_, result}]} = Map.fetch!(signatures, {:choose, 1})
+      env = ElixirSense.Core.Metadata.get_env(metadata, {5, 5})
+      var = Enum.find(env.vars, &(&1.name == :value))
+      assert var.elixir_types_descr == result
+      binding = metadata.vars_info_per_scope_id[var.scope_id][{var.name, var.version}]
+      assert binding.elixir_types_descr == result
+      ctx = ElixirSense.Core.TypeHints.request_context(metadata)
+
+      assert {:ok, %{full: "dynamic(:no or integer())"}} =
+               ElixirSense.Core.TypeHints.type_hint_for_var(ctx, {5, 5}, var)
+    end
+  end
+
   describe "apply_signature parity with the real compiler (local calls)" do
     setup do
       unless ElixirTypes.available?() do

@@ -125,6 +125,41 @@ defmodule ElixirSense.Core.CompilerTest do
     ])
   end
 
+  defmodule Hygiene do
+    defmacro bind(arg) do
+      quote do
+        hidden = 1
+        unquote(arg) = hidden
+        var!(visible) = hidden
+      end
+    end
+  end
+
+  if Version.match?(System.version(), ">= 1.21.0-dev") and
+       match?({nil, []}, :elixir_quote.linify_with_context_counter([], {__MODULE__, 0}, nil)) do
+    test "macro-private variables leave the read and write sets after expansion" do
+      for directive <- ["require", "import"] do
+        call = if directive == "require", do: "Hygiene.bind", else: "bind"
+
+        source = """
+        alias ElixirSense.Core.CompilerTest.Hygiene
+        #{directive} Hygiene
+        prior = 0
+        {#{call}(provided), prior}
+        """
+
+        ast = Code.string_to_quoted!(source, columns: true)
+        {_, state, _} = expand(ast)
+        {_, native_state, _} = elixir_expand(ast)
+        assert state.vars == elixir_ex_to_map(native_state).vars
+        assert {read, false} = state.vars
+
+        assert MapSet.new(Map.keys(read)) ==
+                 MapSet.new([{:prior, nil}, {:visible, nil}, {:provided, nil}])
+      end
+    end
+  end
+
   defp expand(ast) do
     Compiler.expand(
       ast,

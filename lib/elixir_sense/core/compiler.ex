@@ -800,7 +800,7 @@ defmodule ElixirSense.Core.Compiler do
     # If we are inside a function, we support reading from locals.
     allow_locals = match?({n, a} when fun != n or arity != a, env.function)
 
-    case NormalizedMacroEnv.expand_import(env, meta, fun, arity,
+    case expand_import(env, meta, fun, arity,
            trace: true,
            check_deprecations: false,
            allow_locals:
@@ -887,7 +887,7 @@ defmodule ElixirSense.Core.Compiler do
           expand_remote(ar, dot_meta, an, meta, args, state, state_l, env)
 
         false ->
-          case NormalizedMacroEnv.expand_require(env, meta, module, fun, arity,
+          case expand_require(env, meta, module, fun, arity,
                  trace: true,
                  check_deprecations: false
                ) do
@@ -2196,6 +2196,7 @@ defmodule ElixirSense.Core.Compiler do
         clause_ast = %{
           meta: meta,
           args: e_args_no_defaults,
+          scope_id: hd(state.scope_ids),
           guards: e_guard,
           body: e_body
         }
@@ -2298,12 +2299,89 @@ defmodule ElixirSense.Core.Compiler do
     expand_macro_callback(meta, module, fun, args, callback, state, env)
   end
 
+  # Macro.Env discards the variable names returned by linify on newer
+  # 1.21 builds. Use the same dispatch path but retain those names for
+  # pruning after expansion. Probe the result: rc.0 still returns just AST.
+  if @stamp_match_version and
+       match?({nil, []}, :elixir_quote.linify_with_context_counter([], {__MODULE__, 0}, nil)) do
+    defp expand_import(env, meta, fun, arity, opts) do
+      if Macro.special_form?(fun, arity) do
+        {:error, :not_found}
+      else
+        # allow_locals is either false or the local macro resolver callback.
+        case :elixir_dispatch.expand_import(
+               meta,
+               fun,
+               arity,
+               env,
+               [],
+               opts[:allow_locals],
+               opts[:trace]
+             ) do
+          {:macro, receiver, expander} -> macro_callback(receiver, expander, env)
+          {:function, _, _} = result -> result
+          error -> {:error, error}
+        end
+      end
+    end
+
+    defp expand_require(env, meta, module, fun, arity, opts) do
+      case :elixir_dispatch.expand_require(meta, module, fun, arity, env, opts[:trace]) do
+        {:macro, receiver, expander} -> macro_callback(receiver, expander, env)
+        :error -> :error
+      end
+    end
+
+    defp macro_callback(receiver, expander, env) do
+      callback = fn meta, args ->
+        quoted = expander.(:elixir_dispatch.stop_generated(args), env)
+        counter = :elixir_module.next_counter(env.module)
+        {ast, vars} = :elixir_quote.linify_with_context_counter(meta, {receiver, counter}, quoted)
+        {ast, vars, counter}
+      end
+
+      {:macro, receiver, callback}
+    end
+
+    defp macro_result(callback, meta, args), do: callback.(meta, args)
+  else
+    defp expand_import(env, meta, fun, arity, opts),
+      do: NormalizedMacroEnv.expand_import(env, meta, fun, arity, opts)
+
+    defp expand_require(env, meta, module, fun, arity, opts),
+      do: NormalizedMacroEnv.expand_require(env, meta, module, fun, arity, opts)
+
+    defp macro_result(callback, meta, args), do: {callback.(meta, args), [], nil}
+  end
+
+  defp expand_macro_result(ast, args, vars, counter, state, env) do
+    state =
+      if __MODULE__.Utils.has_cursor?(args) and not __MODULE__.Utils.has_cursor?(ast) do
+        {_ast, state, _env} = expand({:__cursor__, [], []}, state, env)
+        state
+      else
+        state
+      end
+
+    {old_read, _} = state.vars
+    {ast, state, env} = expand(ast, state, env)
+    {read, write} = state.vars
+
+    if vars != [] and map_size(read) > map_size(old_read) do
+      keys = Enum.map(vars, &{&1, counter})
+      write = if write == false, do: false, else: Map.drop(write, keys)
+      {ast, %{state | vars: {Map.drop(read, keys), write}}, env}
+    else
+      {ast, state, env}
+    end
+  end
+
   defp expand_macro_callback(meta, module, fun, args, callback, state, env) do
     # dbg({module, fun, args})
     {args, state, env} = expand_macro_arg_cursor(args, state, env)
 
     try do
-      callback.(meta, args)
+      macro_result(callback, meta, args)
     catch
       # If expanding the macro fails, we just give up.
       _kind, _payload ->
@@ -2315,39 +2393,14 @@ defmodule ElixirSense.Core.Compiler do
 
         {{{:., meta, [module, fun]}, meta, args}, state, env}
     else
-      ast ->
-        state =
-          if __MODULE__.Utils.has_cursor?(args) and not __MODULE__.Utils.has_cursor?(ast) do
-            # in case there was cursor in the original args but it's not present in macro result
-            # expand a fake node
-            {_ast, state, _env} = expand({:__cursor__, [], []}, state, env)
-            state
-          else
-            state
-          end
-
-        {ast, state, env} = expand(ast, state, env)
-        {ast, state, env}
+      {ast, vars, counter} -> expand_macro_result(ast, args, vars, counter, state, env)
     end
   end
 
   defp expand_macro_callback!(meta, _module, _fun, args, callback, state, env) do
     {args, state, env} = expand_macro_arg_cursor(args, state, env)
-
-    ast = callback.(meta, args)
-
-    state =
-      if __MODULE__.Utils.has_cursor?(args) and not __MODULE__.Utils.has_cursor?(ast) do
-        # in case there was cursor in the original args but it's not present in macro result
-        # expand a fake node
-        {_ast, state, _env} = expand({:__cursor__, [], []}, state, env)
-        state
-      else
-        state
-      end
-
-    {ast, state, env} = expand(ast, state, env)
-    {ast, state, env}
+    {ast, vars, counter} = macro_result(callback, meta, args)
+    expand_macro_result(ast, args, vars, counter, state, env)
   end
 
   defp expand_macro_arg_cursor(args, state, env) when is_list(args) do
@@ -3364,14 +3417,18 @@ defmodule ElixirSense.Core.Compiler do
           false
       end)
       |> Enum.reduce(state, fn {{^module, fun, arity} = key, info}, state ->
-        # `elixir_types_clauses` is stored newest-first (add_clause_ast prepends).
-        # We intentionally pass it as-is to preserve the exact clause ordering the
-        # old per-clause inference observed on its final invocation, which feeds
-        # build_domain / the clause-types union.
+        # Previous patterns are subtracted in source order on Elixir 1.21.
         clauses = info.elixir_types_clauses
+        clauses = if @stamp_match_version, do: Enum.reverse(clauses), else: clauses
 
-        case ElixirTypes.infer_local_signature(module, {fun, arity}, clauses, file) do
-          {:infer, _domain, _clause_types} = sig ->
+        case ElixirTypes.infer_local_clauses(module, {fun, arity}, clauses, file) do
+          {sig, bindings} ->
+            state =
+              Enum.zip(clauses, bindings)
+              |> Enum.reduce(state, fn {clause, types}, state ->
+                State.refine_assignment_types(state, clause.scope_id, types)
+              end)
+
             State.put_elixir_types_sig(state, key, sig, :ok, :inferred)
 
           :error ->

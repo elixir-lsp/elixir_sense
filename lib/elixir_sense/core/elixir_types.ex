@@ -328,11 +328,11 @@ defmodule ElixirSense.Core.ElixirTypes do
   #   * 1.20 `of_head/8` -> {trees, …}; arg types via `of_domain(trees, stack, ctx)`
   #   * 1.19 `of_head/7` -> {trees, ctx}; arg types via `of_domain(trees, expected, ctx)`
   #   * 1.18 `of_head/7` -> {types, ctx}; `types` ARE the arg types (no of_domain)
-  defp call_of_head(args, guards, expected, meta, stack, context, fun_arity) do
+  defp call_of_head(args, guards, expected, meta, stack, context, fun_arity, previous) do
     case cached_pattern_api() do
       :v20 ->
         # credo:disable-for-next-line Credo.Check.Refactor.Apply
-        previous = apply(Module.Types.Pattern, :init_previous, [])
+        previous = previous || apply(Module.Types.Pattern, :init_previous, [])
         # of_head reads this as `{{:def, kind, fun, types}, args, guards}`
         # (pattern.ex:1519/1637); the `fun` element is used in diagnostics.
         info = {{:def, :def, fun_arity, expected}, args, guards}
@@ -351,11 +351,11 @@ defmodule ElixirSense.Core.ElixirTypes do
           ])
 
         case result_v20 do
-          {trees, _precise?, _errored?, _arg_types, _previous, clause_ctx} ->
-            {trees, clause_ctx, :trees}
+          {trees, precise?, _errored?, no_previous, next, clause_ctx} ->
+            {trees, clause_ctx, :trees, {precise?, no_previous, next}}
 
           {trees, _precise?, _no_prev, _previous, clause_ctx} ->
-            {trees, clause_ctx, :trees}
+            {trees, clause_ctx, :trees, nil}
         end
 
       :v19 ->
@@ -373,7 +373,7 @@ defmodule ElixirSense.Core.ElixirTypes do
 
         {trees, clause_ctx} = result_v19
 
-        {trees, clause_ctx, :trees}
+        {trees, clause_ctx, :trees, nil}
 
       :v18 ->
         # credo:disable-for-next-line Credo.Check.Refactor.Apply
@@ -391,7 +391,7 @@ defmodule ElixirSense.Core.ElixirTypes do
         {types, clause_ctx} = result_v18
 
         # 1.18 has no of_domain; of_head already returns the arg types.
-        {types, clause_ctx, :types}
+        {types, clause_ctx, :types, nil}
 
       :none ->
         throw({:elixir_types_unsupported, :of_head})
@@ -2572,7 +2572,15 @@ defmodule ElixirSense.Core.ElixirTypes do
 
   Returns {:infer, domain, clauses} or :error when nothing useful could be inferred.
   """
-  def infer_local_signature(module, {fun, arity} = fun_arity, clauses, file, mode \\ :infer)
+  def infer_local_signature(module, fun_arity, clauses, file, mode \\ :infer) do
+    case infer_local_clauses(module, fun_arity, clauses, file, mode) do
+      {sig, _bindings} -> sig
+      :error -> :error
+    end
+  end
+
+  @doc false
+  def infer_local_clauses(module, {fun, arity} = fun_arity, clauses, file, mode \\ :infer)
       when is_atom(module) and is_atom(fun) and is_integer(arity) do
     with true <- enabled?(),
          true <- arity >= 0,
@@ -2595,9 +2603,9 @@ defmodule ElixirSense.Core.ElixirTypes do
             [] ->
               :error
 
-            clause_types ->
-              domain = build_domain(clause_types)
-              {:infer, domain, clause_types}
+            inferred ->
+              {clauses, bindings} = Enum.unzip(inferred)
+              {local_signature(clauses), bindings}
           end
       end
     else
@@ -2632,9 +2640,14 @@ defmodule ElixirSense.Core.ElixirTypes do
   end
 
   defp reduce_local_clauses(stack, context, clauses, expected, fun_arity) do
-    Enum.reduce_while(clauses, [], fn clause, acc ->
+    Enum.reduce_while(clauses, {[], nil}, fn clause, {acc, previous} ->
       %{meta: meta, args: args, guards: guards, body: body} = normalise_clause(clause)
-      body = body |> ensure_body_var_versions() |> replace_module_attributes()
+
+      body =
+        body
+        |> ensure_body_var_versions()
+        |> ensure_match_versions()
+        |> replace_module_attributes()
 
       # Seed every variable referenced in the clause as `:dynamic`. We type the
       # body in isolation, so a body var referencing an earlier binding would
@@ -2651,26 +2664,109 @@ defmodule ElixirSense.Core.ElixirTypes do
 
       try do
         # `head_kind` is :trees (1.19/1.20, needs of_domain) or :types (1.18).
-        {head_result, clause_ctx, head_kind} =
-          call_of_head(args, guards || [], expected, meta, stack, seeded_context, fun_arity)
+        {head_result, head_ctx, head_kind, head_info} =
+          call_of_head(
+            args,
+            guards || [],
+            expected,
+            meta,
+            stack,
+            seeded_context,
+            fun_arity,
+            previous
+          )
 
-        {return_type, clause_ctx} =
-          call_of_expr(body, Descr.term(), body, stack, clause_ctx)
-
+        {return_type, clause_ctx} = call_of_expr(body, Descr.term(), body, stack, head_ctx)
         arg_types = arg_types_from_head(head_result, head_kind, expected, stack, clause_ctx)
 
-        {:cont, [{arg_types, return_type} | acc]}
+        {signature, next} =
+          case head_info do
+            {precise?, no_previous, next} ->
+              head_types = arg_types_from_head(head_result, head_kind, expected, stack, head_ctx)
+              {{arg_types, return_type, precise?, head_types, no_previous}, next}
+
+            nil ->
+              {{arg_types, return_type}, nil}
+          end
+
+        bindings = assignment_types(clause_ctx)
+        {:cont, {[{signature, bindings} | acc], next}}
       catch
         kind, payload ->
           Logger.warning(
             "Unable to infer local signature: #{Exception.format(kind, payload, __STACKTRACE__)}\nBody: #{inspect(body)}"
           )
 
-          {:cont, acc}
+          # A partial set of clauses would hide valid alternatives.
+          {:halt, {[], nil}}
       end
     end)
+    |> elem(0)
     |> Enum.reverse()
   end
+
+  # Whole-clause typing can refine a variable through an earlier assignment,
+  # unlike the per-match path. Keep only the resulting types, never the AST.
+  defp assignment_types(%{vars: vars}) do
+    for {version, %{name: name, type: type, assignment: {_, _, used}}} <- vars,
+        Enum.any?(used, &match?(%{assignment: _}, Map.get(vars, &1))),
+        not descr_dynamic?(type),
+        not descr_empty?(type),
+        into: %{},
+        do: {{name, version}, type}
+  end
+
+  # 1.21 supplies precise head information and the argument domain before
+  # subtracting previous clauses. Follow Module.Types.group_clauses/1.
+  defp local_signature([{_, _, _, _, _} | _] = clauses) do
+    clauses =
+      if Enum.all?(clauses, &descr_empty?(elem(&1, 1))) do
+        clauses
+      else
+        Enum.reject(clauses, fn {_, ret, precise?, _, _} -> precise? and descr_empty?(ret) end)
+      end
+
+    [{first, _, _, _, _} | rest] = clauses
+    domain = Enum.reduce(rest, first, &extend_domain/2)
+
+    returns =
+      Enum.reduce(clauses, %{}, fn {args, ret, _, _, _}, acc ->
+        Map.update(acc, args, ret, &descr_union(&1, ret))
+      end)
+
+    grouped =
+      clauses
+      |> Enum.uniq_by(&elem(&1, 0))
+      |> Enum.map(fn {args, _, _, _, _} -> {args, Map.fetch!(returns, args)} end)
+
+    domain = if match?([_], grouped), do: nil, else: domain
+    {:infer, domain, Enum.reduce(grouped, [], &group_by_return/2)}
+  end
+
+  defp local_signature(clauses), do: {:infer, build_domain(clauses), clauses}
+
+  defp extend_domain({args, _, _, head, no_previous}, domain) do
+    Enum.zip_with([args, head, no_previous, domain], fn [arg, before_body, full, acc] ->
+      # No further body refinement: avoid a chain of differences from previous clauses.
+      arg = if arg == before_body, do: apply(Descr, :upper_bound, [full]), else: arg
+      descr_union(arg, acc)
+    end)
+  end
+
+  # Compress equal returns only when a single argument differs. Widening
+  # multiple positions independently would admit new combinations.
+  defp group_by_return({args, ret} = clause, [{other, ret} = head | tail]) do
+    pairs = Enum.zip(args, other)
+
+    if Enum.count(pairs, fn {a, b} -> a != b end) == 1 do
+      [{Enum.map(pairs, fn {a, b} -> if a == b, do: a, else: descr_union(a, b) end), ret} | tail]
+    else
+      [head | group_by_return(clause, tail)]
+    end
+  end
+
+  defp group_by_return(clause, [head | tail]), do: [head | group_by_return(clause, tail)]
+  defp group_by_return(clause, []), do: [clause]
 
   defp build_domain([_]), do: nil
 
