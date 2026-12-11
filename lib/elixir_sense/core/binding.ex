@@ -202,6 +202,7 @@ defmodule ElixirSense.Core.Binding do
             types: %{},
             mods_funs_to_positions: %{},
             cursor_position: {1, 1},
+            spec_cache: nil,
             elixir_types_local_sigs: %{}
 
   # Tail-algebra predicates (guard-safe). `tail_top?` = a map tail that is the
@@ -221,6 +222,7 @@ defmodule ElixirSense.Core.Binding do
 
   ## Options
 
+    * `:spec_cache` — request-scoped memoizer for compiled specs and type definitions.
     * `:local_sigs` — a precomputed local sigs map (the result of
       `ElixirTypes.build_local_sigs_map/2`). When given, the rebuild is skipped
       and the supplied map is used verbatim (a per-request memoization hook).
@@ -256,6 +258,7 @@ defmodule ElixirSense.Core.Binding do
       types: metadata.types,
       mods_funs_to_positions: metadata.mods_funs_to_positions,
       cursor_position: cursor_position,
+      spec_cache: Keyword.get(opts, :spec_cache),
       elixir_types_local_sigs: local_sigs
     }
   end
@@ -2282,14 +2285,17 @@ defmodule ElixirSense.Core.Binding do
 
         case exck_result do
           nil ->
-            case TypeInfo.get_function_spec(mod, fun, arity) do
-              {{_fun, _arity}, _asts} = type ->
-                return_type = get_return_from_spec(env, type, mod, include_private)
-                expand(env, return_type, stack) || :no_spec
+            # Argument-dependent native results and stack-dependent expansion must
+            # stay outside the cache. Only the parsed spec is shared across calls.
+            key = {:return, mod, fun, arity, include_private, env.module, env.aliases}
 
-              _ ->
-                :no_spec
-            end
+            return_type =
+              cached_spec(env, key, fn ->
+                spec = TypeInfo.get_function_spec(mod, fun, arity)
+                get_return_from_spec(env, spec, mod, include_private)
+              end)
+
+            expand(env, return_type, stack) || :no_spec
 
           result ->
             result
@@ -2373,45 +2379,50 @@ defmodule ElixirSense.Core.Binding do
     end
   end
 
+  # Acyclic, branching constraints can also grow exponentially. Bound the total
+  # expanded AST, including repeated uses of one param, for all Binding callers.
+  @max_spec_nodes 4096
+
   defp extract_type({:"::", _, [_, type]}), do: {:ok, type}
 
   defp extract_type({:when, _, [{:"::", _, [_, type]}, type_params]}) do
-    # substitute type params
-    {:ok, substitute_type_params(type, type_params, [])}
+    {type, _remaining} = substitute_type_params(type, type_params, [], @max_spec_nodes)
+    {:ok, type}
+  catch
+    :spec_too_large -> :error
   end
 
   defp extract_type(_), do: :error
 
-  # A type param may refer to other params, or to itself (a recursive
-  # constraint such as `when tree: {:leaf, integer} | {:node, tree, tree}`).
-  # Each param is unfolded at most once along a path, the recursive reference
-  # is left as a plain variable, so the substitution always terminates.
-  defp substitute_type_params({atom, _, nil} = var, type_params, seen) when is_atom(atom) do
-    if atom in seen do
-      var
+  defp substitute_type_params(_term, _params, _seen, 0), do: throw(:spec_too_large)
+
+  # Unfold each parameter once per path. Leave recursive references as variables.
+  defp substitute_type_params({atom, _, nil} = var, params, seen, left) when is_atom(atom) do
+    with false <- atom in seen,
+         {:ok, definition} <- Keyword.fetch(params, atom) do
+      substitute_type_params(definition, params, [atom | seen], left - 1)
     else
-      case Keyword.fetch(type_params, atom) do
-        {:ok, definition} -> substitute_type_params(definition, type_params, [atom | seen])
-        :error -> var
-      end
+      _ -> {var, left - 1}
     end
   end
 
-  defp substitute_type_params({form, meta, args}, type_params, seen) when is_list(args) do
-    {substitute_type_params(form, type_params, seen), meta,
-     substitute_type_params(args, type_params, seen)}
+  defp substitute_type_params({form, meta, args}, params, seen, left) when is_list(args) do
+    {form, left} = substitute_type_params(form, params, seen, left - 1)
+    {args, left} = substitute_type_params(args, params, seen, left)
+    {{form, meta, args}, left}
   end
 
-  defp substitute_type_params({left, right}, type_params, seen) do
-    {substitute_type_params(left, type_params, seen),
-     substitute_type_params(right, type_params, seen)}
+  defp substitute_type_params({a, b}, params, seen, left) do
+    {a, left} = substitute_type_params(a, params, seen, left - 1)
+    {b, left} = substitute_type_params(b, params, seen, left)
+    {{a, b}, left}
   end
 
-  defp substitute_type_params(list, type_params, seen) when is_list(list) do
-    Enum.map(list, &substitute_type_params(&1, type_params, seen))
+  defp substitute_type_params(list, params, seen, left) when is_list(list) do
+    Enum.map_reduce(list, left - 1, &substitute_type_params(&1, params, seen, &2))
   end
 
-  defp substitute_type_params(other, _type_params, _seen), do: other
+  defp substitute_type_params(other, _params, _seen, left), do: {other, left - 1}
 
   defp get_return_from_metadata(
          env,
@@ -2699,8 +2710,15 @@ defmodule ElixirSense.Core.Binding do
     end
   end
 
+  defp cached_spec(%Binding{spec_cache: nil}, _key, compute), do: compute.()
+  defp cached_spec(%Binding{spec_cache: cache}, key, compute), do: cache.(key, compute)
+
   defp expand_type_from_introspection(env, mod, type_name, arity, include_private, stack) do
-    case TypeInfo.get_type_spec(mod, type_name, arity) do
+    # All named types in a BEAM share one debug-info chunk. Decode it once
+    # per module even for mutually recursive Erlang types with many names.
+    types = cached_spec(env, {:types, mod}, fn -> Typespec.get_types(mod) end)
+
+    case TypeInfo.find_type_spec(types, type_name, arity) do
       {kind, spec} when type_is_public(kind, include_private) ->
         {:"::", _, [{_expanded_name, _, _}, type]} = Typespec.type_to_quoted(spec)
 

@@ -161,9 +161,12 @@ defmodule ElixirSense.Core.TypeInfo do
   end
 
   def get_type_spec(module, type_name, n_args) do
-    module
-    |> Typespec.get_types()
-    |> Enum.find(fn {_, {name, _, args}} ->
+    find_type_spec(Typespec.get_types(module), type_name, n_args)
+  end
+
+  @doc false
+  def find_type_spec(types, type_name, n_args) do
+    Enum.find(types, fn {_, {name, _, args}} ->
       name == type_name && length(args) == n_args
     end)
   end

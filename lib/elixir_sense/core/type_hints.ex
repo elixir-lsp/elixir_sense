@@ -186,8 +186,7 @@ defmodule ElixirSense.Core.TypeHints do
         :skip
 
       env ->
-        local_sigs = local_sigs_for(ctx, env.module)
-        binding = Binding.from_env(env, ctx.metadata, position, local_sigs: local_sigs)
+        binding = hint_binding(ctx, env, position)
 
         case TypePresentation.render_hint(binding, var_info, opts) do
           {:ok, hint} ->
@@ -308,6 +307,13 @@ defmodule ElixirSense.Core.TypeHints do
 
   # ── env + sigs caching ──────────────────────────────────────────────────────
 
+  defp hint_binding(%Context{ref: ref} = ctx, env, position) do
+    Binding.from_env(env, ctx.metadata, position,
+      local_sigs: local_sigs_for(ctx, env.module),
+      spec_cache: fn key, compute -> cached({__MODULE__, ref, :spec, key}, compute) end
+    )
+  end
+
   defp env_for(%Context{} = ctx, position) do
     cached({__MODULE__, ctx.ref, :env, position}, fn ->
       Metadata.get_env(ctx.metadata, position)
@@ -328,8 +334,7 @@ defmodule ElixirSense.Core.TypeHints do
             :skip
 
           %VarInfo{} = var_info ->
-            local_sigs = local_sigs_for(ctx, env.module)
-            binding = Binding.from_env(env, ctx.metadata, position, local_sigs: local_sigs)
+            binding = hint_binding(ctx, env, position)
 
             case TypePresentation.render_hint(binding, var_info, opts) do
               {:ok, hint} ->

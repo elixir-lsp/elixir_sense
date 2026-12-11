@@ -1,8 +1,10 @@
 defmodule ElixirSense.Core.TypeHintsRegressionTest do
   use ExUnit.Case, async: false
 
+  alias ElixirSense.Core.Binding
   alias ElixirSense.Core.Metadata
   alias ElixirSense.Core.Parser
+  alias ElixirSense.Core.State
   alias ElixirSense.Core.TypeHints
 
   setup do
@@ -78,6 +80,63 @@ defmodule ElixirSense.Core.TypeHintsRegressionTest do
 
       assert hint(code, {8, 25}, :l) == :skip or match?({:ok, _}, hint(code, {8, 25}, :l))
     end
+  end
+
+  test "branching type constraints share a total expansion budget" do
+    assert {:tuple, 3, [atom: :branch, atom: :ok, atom: :ok]} = branching_return(1)
+    # Each level doubles the number of copies of the previous definition.
+    assert branching_return(14) == nil
+  end
+
+  defp branching_return(depth) do
+    constraints =
+      Enum.map_join(1..depth, ", ", fn i ->
+        "p#{i}: {:branch, p#{i + 1}, p#{i + 1}}"
+      end)
+
+    spec = "@spec f(term()) :: p1 when #{constraints}, p#{depth + 1}: :ok"
+    key = {M, :f, 1}
+
+    env = %Binding{
+      module: M,
+      function: {:run, 1},
+      specs: %{key => %State.SpecInfo{specs: [spec]}},
+      mods_funs_to_positions: %{key => %State.ModFunInfo{params: [[:arg]], type: :def}}
+    }
+
+    Binding.expand(env, {:local_call, :f, {1, 1}, [nil]})
+  end
+
+  test "Erlang type tables and parsed returns are scoped to one hint request" do
+    code = """
+    defmodule M do
+      def f(path) do
+        result = :file.read_file(path)
+        result
+      end
+    end
+    """
+
+    pos = {4, 5}
+    metadata = Parser.parse_string(code, true, true, pos)
+    ctx = TypeHints.request_context(metadata)
+
+    var = %State.VarInfo{
+      name: :result,
+      version: 1,
+      type: {:call, {:atom, :file}, :read_file, [nil]}
+    }
+
+    first = TypeHints.type_hint_for_var(ctx, pos, var, [])
+    assert {:ok, _} = first
+    assert TypeHints.type_hint_for_var(ctx, pos, var, []) == first
+
+    keys = for {TypeHints, ref, :spec, key} <- Process.get_keys(), ref == ctx.ref, do: key
+    assert {:types, :file} in keys
+    assert Enum.any?(keys, &match?({:return, :file, :read_file, 1, _, _, _}, &1))
+
+    TypeHints.discard(ctx)
+    assert Enum.all?(keys, &is_nil(Process.get({TypeHints, ctx.ref, :spec, &1})))
   end
 
   describe "clause patterns never expose the stand-in for the matched value" do
