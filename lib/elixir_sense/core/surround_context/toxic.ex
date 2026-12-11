@@ -364,7 +364,7 @@ defmodule ElixirSense.Core.SurroundContext.Toxic do
             :fallback
 
           inside ->
-            sym_str = Atom.to_string(sym)
+            sym_chars = atom_charlist(sym)
             begin_pos = range_begin(cmeta)
             # the end is the end of the function NAME. `cmeta` line/column point at the name start
             # (not the dot), so this stays correct when the name is on a different line than the dot
@@ -374,10 +374,10 @@ defmodule ElixirSense.Core.SurroundContext.Toxic do
             call_col = Keyword.get(cmeta, :column)
 
             if begin_pos && call_line && call_col do
-              fin = {call_line, call_col + String.length(sym_str)}
+              fin = {call_line, call_col + length(sym_chars)}
 
               if contains?({begin_pos, fin}, cursor),
-                do: {{:dot, inside, String.to_charlist(sym_str)}, begin_pos, fin},
+                do: {{:dot, inside, sym_chars}, begin_pos, fin},
                 else: :fallback
             else
               :fallback
@@ -394,9 +394,8 @@ defmodule ElixirSense.Core.SurroundContext.Toxic do
   #   * bare `:atom`        - range spans the leading colon, width == len(atom) + 1  -> :unquoted_atom
   #   * bare nil/true/false - no colon, width == len(atom)                            -> :keyword
   defp classify({:__block__, meta, [atom]}, _parent, cursor) when is_atom(atom) do
-    str = Atom.to_string(atom)
-    name_len = String.length(str)
-    charlist = String.to_charlist(str)
+    charlist = atom_charlist(atom)
+    name_len = length(charlist)
 
     case node_range(meta) do
       {{sl, sc}, {el, ec}} when sl == el ->
@@ -499,11 +498,11 @@ defmodule ElixirSense.Core.SurroundContext.Toxic do
 
         if begin_pos do
           {bl, bc} = begin_pos
-          name_str = Atom.to_string(form)
-          fin = {bl, bc + String.length(name_str)}
+          name_chars = atom_charlist(form)
+          fin = {bl, bc + length(name_chars)}
 
           if contains?({begin_pos, fin}, cursor),
-            do: {{:local_call, String.to_charlist(name_str)}, begin_pos, fin},
+            do: {{:local_call, name_chars}, begin_pos, fin},
             else: :fallback
         else
           :fallback
@@ -594,12 +593,12 @@ defmodule ElixirSense.Core.SurroundContext.Toxic do
   defp attr_context_span(attr, ameta, cursor) do
     case range_begin(ameta) do
       {al, ac} ->
-        name_str = Atom.to_string(attr)
+        name_chars = atom_charlist(attr)
         begin_pos = {al, ac}
-        fin = {al, ac + 1 + String.length(name_str)}
+        fin = {al, ac + 1 + length(name_chars)}
 
         if contains?({begin_pos, fin}, cursor),
-          do: {{:module_attribute, String.to_charlist(name_str)}, begin_pos, fin},
+          do: {{:module_attribute, name_chars}, begin_pos, fin},
           else: :fallback
 
       _ ->
@@ -614,6 +613,7 @@ defmodule ElixirSense.Core.SurroundContext.Toxic do
   # reads as an identifier; operator/special atoms (`:+`, `:%{}`, `:.`) are NOT.
   defp identifier_first_char?(atom) do
     case Atom.to_string(atom) do
+      <<first, _::binary>> = name when first > 127 -> Regex.match?(~r/^\p{L}/u, name)
       <<c, _::binary>> -> c in ?a..?z or c in ?A..?Z or c == ?_
       _ -> false
     end
@@ -643,6 +643,7 @@ defmodule ElixirSense.Core.SurroundContext.Toxic do
   defp identifier_atom?(atom) do
     case Atom.to_string(atom) do
       "__error__" -> false
+      <<first, _::binary>> = name when first > 127 -> Regex.match?(~r/^\p{L}/u, name)
       <<first, _::binary>> -> first in ?a..?z or first == ?_
       _ -> false
     end
