@@ -1533,6 +1533,35 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
     end
   end
 
+  describe "typespec remote with invalid alias head" do
+    test "does not loop when alias head is a variable" do
+      state =
+        """
+        defmodule A do
+          @type my_type :: t.Foo
+          IO.puts ""
+        end
+        """
+        |> string_to_state
+
+      assert %{} = state.types
+    end
+
+    test "does not loop when alias head is a call" do
+      state =
+        """
+        defmodule A do
+          defmacro module(), do: quote(do: __MODULE__)
+          @type my_type :: module().Foo
+          IO.puts ""
+        end
+        """
+        |> string_to_state
+
+      assert %{} = state.types
+    end
+  end
+
   describe "typespec vars" do
     test "registers type parameters" do
       state =
@@ -11066,16 +11095,15 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
   test "all elixir modules" do
     elixir_sense_src_path =
       MetadataBuilder.module_info(:compile)[:source]
-      |> Path.join("../../..")
+      |> Path.join("../../../..")
       |> Path.expand()
       |> ls_r
 
     elixir_src_path =
       Enum.module_info(:compile)[:source]
-      |> Path.join("../../../*/lib")
+      |> Path.join("../../..")
       |> Path.expand()
-      |> Path.wildcard()
-      |> Enum.flat_map(&ls_r/1)
+      |> ls_r
 
     for path <- elixir_sense_src_path ++ elixir_src_path do
       case File.read!(path)

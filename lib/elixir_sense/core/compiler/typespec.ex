@@ -429,7 +429,16 @@ defmodule ElixirSense.Core.Compiler.Typespec do
   end
 
   defp typespec({:__aliases__, _, _} = alias, vars, caller, state) do
-    typespec(expand_remote(alias, caller), vars, caller, state)
+    case expand_remote(alias, caller) do
+      atom when is_atom(atom) ->
+        typespec(atom, vars, caller, state)
+
+      _other ->
+        # elixir raises here, the alias head is not a compile time atom
+        # e.g. `t.Foo` or `module().Foo`. Do not recurse as the alias
+        # would expand to itself forever
+        {nil, state}
+    end
   end
 
   # Handle funs
