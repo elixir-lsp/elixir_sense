@@ -1411,6 +1411,25 @@ defmodule ElixirSense.Core.MetadataBuilderTest do
     # would let domain filtering prune overloads with untrusted domains and treat
     # returns as static facts.
 
+    @tag :requires_native_types
+    test "integer ranges in spec arguments and returns retain their integer type" do
+      state =
+        """
+        defmodule A do
+          @spec clamp(-5..5) :: 0..5
+          def clamp(value), do: max(value, 0)
+        end
+        """
+        |> string_to_state
+
+      assert {:infer, _domain, [{[argument], return}]} =
+               state.specs[{A, :clamp, 1}].elixir_types_sig
+
+      integer = ElixirSense.Core.ElixirTypes.coerce_var_type_public({:integer, nil})
+      assert argument == integer
+      assert return == integer
+    end
+
     test "spec-derived sig is labelled :infer and has source :spec" do
       state =
         """

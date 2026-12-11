@@ -1184,6 +1184,8 @@ defmodule ElixirSense.Core.Compiler.State do
     end
   end
 
+  defp spec_ast_to_shape({:.., _, [_left, _right]}, _module), do: {:integer, nil}
+
   defp spec_ast_to_shape({name, _, args} = ast, module) when is_atom(name) and is_list(args) do
     case {name, args} do
       {:any, []} ->
@@ -1338,8 +1340,6 @@ defmodule ElixirSense.Core.Compiler.State do
         end
     end
   end
-
-  defp spec_ast_to_shape({:.., _, [_left, _right]}, _module), do: {:integer, nil}
 
   defp spec_ast_to_shape({{:., _, [remote, type]}, _, args}, module) do
     resolved_remote = resolve_spec_module(remote, module)
